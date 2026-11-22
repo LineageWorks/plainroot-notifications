@@ -25,7 +25,8 @@ applies.
 The panel's Notifications tab shows up to 64 notifications that expired
 without a click or scroll, newest first. Dismissed, withdrawn, and transient
 notifications stay out of this list. The daemon keeps this history in memory
-for its lifetime and exposes it through the typed notification client.
+for its lifetime and exposes it, including urgency and per-entry dismissal,
+through the typed notification client.
 
 The daemon advertises body text and handles the standard `urgency` and
 `transient` hints. Images, actions, and sounds are future work.

@@ -29,10 +29,15 @@ def owns_name():
     return result.strip() == "(true,)"
 
 
-def history():
+def history(property_name="Entries"):
     return subprocess.check_output(
         ["gdbus", "call", "--session", "--dest", BUS, "--object-path", PATH,
-         "--method", "org.freedesktop.DBus.Properties.Get", HISTORY, "Entries"], text=True)
+         "--method", "org.freedesktop.DBus.Properties.Get", HISTORY, property_name], text=True)
+
+
+def dismiss_history(id):
+    subprocess.run(["gdbus", "call", "--session", "--dest", BUS, "--object-path", PATH,
+                    "--method", f"{HISTORY}.Dismiss", str(id)], check=True, capture_output=True)
 
 
 def returned_id(reply):
@@ -105,11 +110,20 @@ def main():
                     wait_for_output(monitor, f"NotificationClosed (uint32 {expired}, uint32 1)")
                     assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
                     next_expired = int(subprocess.check_output(
-                        [notifier, "--print-id", "--expire-time", "50", "Expires next"], text=True))
+                        [notifier, "--print-id", "--expire-time", "50", "--urgency", "low",
+                         "Expires next"], text=True))
                     wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 1)")
                     assert history().strip() == (
                         f"(<[(uint32 {next_expired}, 'Expires next', ''), "
                         f"({expired}, 'Expires', 'Retained body')]>,)")
+                    snapshot = history("Entries2")
+                    assert re.search(r"'Expires next', '', (byte )?0x00\)", snapshot), snapshot
+                    assert re.search(r"'Expires', 'Retained body', (byte )?0x01\)", snapshot), snapshot
+                    dismiss_history(next_expired)
+                    dismiss_history(next_expired)
+                    dismiss_history(direct)
+                    assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
+                    assert "Expires next" not in history("Entries2")
                     transient = returned_id(call(
                         "Notify", "--", "Fixture", "0", "", "Transient", "",
                         "[]", "{'transient': <true>}", "50").stdout)

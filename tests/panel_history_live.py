@@ -38,15 +38,21 @@ def main():
         left = 0 if rtl else width - 24
         return subprocess.check_output(["grim", "-g", f"{left},0 24x20", "-"])
 
+    def row_color():
+        x = 85 if rtl else width - 85
+        sample = subprocess.check_output(["grim", "-s", "1", "-t", "ppm", "-g", f"{x},286 1x1", "-"])
+        assert sample.startswith(b"P6\n1 1\n255\n"), sample
+        return tuple(sample[-3:])
+
     def click(x, y):
         subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
 
-    def send(timeout, summary, *body):
+    def send(timeout, summary, *body, urgency="normal"):
         return int(subprocess.check_output([notifications / "plainroot-notify", "--print-id",
-            "--expire-time", str(timeout), summary, *body], text=True))
+            "--expire-time", str(timeout), "--urgency", urgency, summary, *body], text=True))
 
-    def expire(summary, *body):
-        send(800, summary, *body)
+    def expire(summary, *body, urgency="normal"):
+        send(800, summary, *body, urgency=urgency)
         wait_for(popup, f"{summary} did not appear")
         wait_for(lambda: not popup(), f"{summary} did not expire")
 
@@ -75,6 +81,7 @@ def main():
                                      "open notification tab did not receive the first entry")
                     badge_one = wait_for(lambda: (current := badge_view()) != badge_empty and current,
                                          "the first notification did not show the count badge")
+                    normal_row_color = row_color()
 
                     click(width // 2, height - 4)
                     wait_for(lambda: menu_view() == desktop, "the panel menu did not close")
@@ -92,7 +99,7 @@ def main():
                     assert call("CloseNotification", str(dismissed), check=False).returncode != 0
                     assert "Dismissed popup" not in history()
 
-                    expire("Latest missed notification")
+                    expire("Latest missed notification", urgency="low")
                     stored = history()
                     assert stored.index("Latest missed notification") < stored.index("Missed notification")
                     toggle_menu()
@@ -100,6 +107,24 @@ def main():
                              "reopened tab did not show the latest missed notification")
                     wait_for(lambda: badge_view() not in (badge_empty, badge_one),
                              "the count badge did not update after a second notification")
+                    wait_for(lambda: (current := row_color()) != normal_row_color and current[2] > current[0],
+                             "the low-urgency row did not take the theme's Info color")
+
+                    click(52 if rtl else width - 52, 308)
+                    wait_for(lambda: "Latest missed notification" not in history(),
+                             "the row's close button did not remove it from daemon history")
+                    assert "Missed notification" in history()
+                    wait_for(lambda: badge_view() == badge_one,
+                             "dismissing one row did not decrease the badge count")
+                    subprocess.run([panel_build / "plainroot-panel-virtual-keyboard", "enter"], check=True)
+                    wait_for(lambda: "Missed notification" not in history(),
+                             "keyboard focus did not move to the next close button after dismissal")
+                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                             "dismissing the last row did not restore the empty tab and badge")
+
+                    expire("Missed before daemon exit")
+                    wait_for(lambda: badge_view() == badge_one,
+                             "the badge did not return after another expiry")
                 finally:
                     daemon.terminate()
             wait_for(lambda: menu_view() == empty, "panel did not clear history after daemon exit")
@@ -107,7 +132,7 @@ def main():
             assert daemon.returncode == 0 and panel.poll() is None
         finally:
             panel.terminate()
-    print(f"{language} {width}×{height}: panel history and the count badge update live.")
+    print(f"{language} {width}×{height}: Info styling, row dismissal, focus and badge updates passed.")
 
 
 if __name__ == "__main__":

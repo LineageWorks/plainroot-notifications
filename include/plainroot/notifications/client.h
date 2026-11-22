@@ -62,6 +62,16 @@ typedef struct {
 typedef void (*plainroot_notification_history_changed_fn)(
     void *user_data, const plainroot_notification_history_entry_v1 *entries, size_t count);
 
+typedef struct {
+  uint32_t id;
+  const char *summary;
+  const char *body;
+  plainroot_notification_urgency_v1 urgency;
+} plainroot_notification_history_entry_v2;
+
+typedef void (*plainroot_notification_history_changed_v2_fn)(
+    void *user_data, const plainroot_notification_history_entry_v2 *entries, size_t count);
+
 /* Delivers the newest-first session history asynchronously, including an
  * empty snapshot when no compatible daemon is available. The callback runs
  * on the creating thread's GLib main context. It borrows entries and strings
@@ -69,6 +79,15 @@ typedef void (*plainroot_notification_history_changed_fn)(
 PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
 plainroot_notification_history_watch_create_v1(
     plainroot_notification_history_changed_fn changed, void *user_data);
+/* V2 includes the urgency of each entry. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v2(
+    plainroot_notification_history_changed_v2_fn changed, void *user_data);
+/* Queue a dismissal on the creating thread for an ID from this watch's latest
+ * snapshot. The daemon publishes the resulting list normally. This is a
+ * no-op if the entry has already been removed. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_history_dismiss_v1(plainroot_notification_history_watch *watch, uint32_t id);
 /* Call on the creating thread. No further callbacks are delivered. */
 PLAINROOT_NOTIFICATIONS_API void plainroot_notification_history_watch_destroy_v1(
     plainroot_notification_history_watch *watch);

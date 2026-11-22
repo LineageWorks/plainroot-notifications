@@ -96,7 +96,8 @@ cases, the dismiss button should stay reachable.
 
 Run the panel history fixture in the same private debug session setup. It
 starts the panel before the notification daemon and verifies live insertion,
-newest-first order, and exclusion of clicked or dismissed popups.
+newest-first order, and exclusion of clicked or dismissed popups. It checks
+the low-urgency row colors, pointer and keyboard dismissal, and badge updates.
 
 ```sh
 PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
