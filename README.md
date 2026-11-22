@@ -54,6 +54,21 @@ The packaged notification daemon comes with a D-Bus activation descriptor
 and a systemd user unit. Private staged sessions use the staged daemon for
 D-Bus activation when it is present.
 
+## Planned sender labels and app icons
+
+- Carry the optional `app_name` through to notification history and show it
+  as a secondary sender label. Keep the summary as the heading and omit the
+  label when the sender supplies no name.
+- Add `--desktop-entry` to `plainroot-notify` and `plainroot-ctl notify send`
+  to send the [freedesktop `desktop-entry` hint](https://specifications.freedesktop.org/notification/latest/hints.html).
+  Resolve the supplied desktop ID in the XDG application directories and
+  read its [`Icon=` value](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html)
+  as a fallback for popups and history. Use the existing precedence for
+  supplied icons and images before trying the desktop entry.
+- When the hint is omitted, consider an exact desktop ID or icon-name match
+  from `app_name`. A localized display name can be ambiguous, and the
+  sender-supplied fields are display metadata.
+
 ## Workspace development
 
 Build and stage with the desktop workspace. Use `just run-notificationsd`
