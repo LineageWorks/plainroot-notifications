@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: plainroot-notifications 0.1.0\n"
+"PO-Revision-Date: 2026-11-22 00:00+0000\n"
+"Last-Translator: PlainrootDE\n"
+"Language-Team: PlainrootDE\n"
+"Language: ar\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Dismiss notification"
+msgstr "إغلاق الإشعار"
+
+msgid "Notification"
+msgstr "إشعار"
+
+msgid "Usage: plainroot-notificationsd [--headless]"
+msgstr "الاستخدام: plainroot-notificationsd [--headless]"
+
+msgid "Could not connect to the notification display."
+msgstr "تعذّر الاتصال بشاشة عرض الإشعارات."
+
+msgid "Could not start the notification daemon."
+msgstr "تعذّر بدء خدمة الإشعارات."
+
+msgid "The notification daemon stopped."
+msgstr "توقفت خدمة الإشعارات."
+
+msgid "Usage: plainroot-notify [OPTIONS] SUMMARY [BODY]"
+msgstr "الاستخدام: plainroot-notify [خيارات] ملخص [نص]"
+
+msgid "       plainroot-notify --close ID"
+msgstr "       plainroot-notify --close ID"
+
+msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --expire-time MS, --replace-id ID, --print-id"
+msgstr "الخيارات: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n          --expire-time MS, --replace-id ID, --print-id"
+
+msgid "The notification service is unavailable."
+msgstr "خدمة الإشعارات غير متاحة."
+
+msgid "The notification request failed."
+msgstr "فشل طلب الإشعار."

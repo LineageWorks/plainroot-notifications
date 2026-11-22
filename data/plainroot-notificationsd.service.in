@@ -1,0 +1,8 @@
+[Unit]
+Description=PlainrootDE desktop notification service
+PartOf=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.Notifications
+ExecStart="@DAEMON@"

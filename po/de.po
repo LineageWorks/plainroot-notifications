@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: plainroot-notifications 0.1.0\n"
+"PO-Revision-Date: 2026-11-22 00:00+0000\n"
+"Last-Translator: PlainrootDE\n"
+"Language-Team: PlainrootDE\n"
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Dismiss notification"
+msgstr "Benachrichtigung schließen"
+
+msgid "Notification"
+msgstr "Benachrichtigung"
+
+msgid "Usage: plainroot-notificationsd [--headless]"
+msgstr "Aufruf: plainroot-notificationsd [--headless]"
+
+msgid "Could not connect to the notification display."
+msgstr "Verbindung zur Anzeige für Benachrichtigungen fehlgeschlagen."
+
+msgid "Could not start the notification daemon."
+msgstr "Der Benachrichtigungsdienst konnte nicht gestartet werden."
+
+msgid "The notification daemon stopped."
+msgstr "Der Benachrichtigungsdienst wurde beendet."
+
+msgid "Usage: plainroot-notify [OPTIONS] SUMMARY [BODY]"
+msgstr "Aufruf: plainroot-notify [OPTIONEN] KURZTEXT [TEXT]"
+
+msgid "       plainroot-notify --close ID"
+msgstr "       plainroot-notify --close ID"
+
+msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --expire-time MS, --replace-id ID, --print-id"
+msgstr "Optionen: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n          --expire-time MS, --replace-id ID, --print-id"
+
+msgid "The notification service is unavailable."
+msgstr "Der Benachrichtigungsdienst ist nicht verfügbar."
+
+msgid "The notification request failed."
+msgstr "Die Benachrichtigungsanfrage ist fehlgeschlagen."

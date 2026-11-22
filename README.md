@@ -1,0 +1,54 @@
+# PlainrootDE notifications
+
+`plainroot-notificationsd` implements the
+[freedesktop Desktop Notifications 1.3 D-Bus protocol](https://specifications.freedesktop.org/notification/latest/protocol.html).
+Run it in a Wayland session with layer-shell support, or let the installed
+session-bus activation file start it. It acquires the standard service name
+only when the name is available. The daemon can also run with `--headless`
+for protocol tests, with expiration timed from receipt.
+
+The daemon displays plain summary and body text in a themed popup at the
+upper trailing edge of the first output. New notifications appear in the same
+surface. A replaced active notification retains its ID. Clicking the close
+icon dismisses it. A negative-one timeout uses the urgency-specific default,
+zero keeps it open, and critical notifications stay open for explicit
+dismissal. The active queue is limited to 64 entries. Once an older entry
+becomes visible again, any timeout already started still applies.
+
+The daemon advertises body text. Clients can send hints or action descriptors
+from the standard protocol. The first release uses the urgency hint and
+supports text popups. Images, actions, sounds, and notification history are
+future work.
+
+## Send and close notifications
+
+```sh
+plainroot-notify 'Backup complete' 'Your files are up to date.'
+id=$(plainroot-notify --print-id --expire-time 0 'Backup in progress')
+plainroot-notify --replace-id "$id" --expire-time 5000 'Backup finished'
+plainroot-notify --close "$id"
+
+plainroot-ctl notify send 'Backup complete'
+plainroot-ctl --json notify send --urgency low 'Update available'
+plainroot-ctl notify close 42
+```
+
+Both commands use the versioned `plainroot-notifications` client library and
+can send to any freedesktop notification server on the current session bus.
+The packaged notification daemon comes with a D-Bus activation descriptor
+and a systemd user unit. Private staged sessions use the staged daemon for
+D-Bus activation when it is present.
+
+## Workspace development
+
+Build and stage with the desktop workspace. Use `just run-notificationsd`
+and `just run-notify` for build-tree binaries. To test against a private
+nested compositor, run the live fixture from the desktop root.
+
+```sh
+PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_EXIT_SESSION_ON_APP_EXIT=1 \
+  just debug-session --phone -- python3 -B plainroot-notifications/tests/wayland_live.py build en
+```
+
+The Meson suite exercises the freedesktop service on a private D-Bus
+session without a display.

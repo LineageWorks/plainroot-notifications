@@ -1,0 +1,43 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: plainroot-notifications 0.1.0\n"
+"PO-Revision-Date: 2026-11-22 00:00+0000\n"
+"Last-Translator: PlainrootDE\n"
+"Language-Team: PlainrootDE\n"
+"Language: he\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+msgid "Dismiss notification"
+msgstr "סגירת ההתראה"
+
+msgid "Notification"
+msgstr "התראה"
+
+msgid "Usage: plainroot-notificationsd [--headless]"
+msgstr "שימוש: plainroot-notificationsd [--headless]"
+
+msgid "Could not connect to the notification display."
+msgstr "לא ניתן להתחבר לתצוגת ההתראות."
+
+msgid "Could not start the notification daemon."
+msgstr "לא ניתן להפעיל את שירות ההתראות."
+
+msgid "The notification daemon stopped."
+msgstr "שירות ההתראות נעצר."
+
+msgid "Usage: plainroot-notify [OPTIONS] SUMMARY [BODY]"
+msgstr "שימוש: plainroot-notify [אפשרויות] כותרת [תוכן]"
+
+msgid "       plainroot-notify --close ID"
+msgstr "       plainroot-notify --close ID"
+
+msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --expire-time MS, --replace-id ID, --print-id"
+msgstr "אפשרויות: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n          --expire-time MS, --replace-id ID, --print-id"
+
+msgid "The notification service is unavailable."
+msgstr "שירות ההתראות אינו זמין."
+
+msgid "The notification request failed."
+msgstr "בקשת ההתראה נכשלה."
