@@ -2,9 +2,9 @@
 
 #include <plainroot/toolkit/toolkit.h>
 
-#include <array>
 #include <chrono>
 #include <cstdint>
+#include <list>
 #include <optional>
 #include <string>
 
@@ -31,14 +31,29 @@ class Popup {
  public:
   using Callback = void (*)(void *, uint32_t);
 
-  Popup(plainroot_toolkit_application *application, Callback dismiss, Callback shown, void *data);
+  Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
+        Callback shown, void *data);
   ~Popup();
-  bool show(const Notification &notification);
+  Popup(const Popup &) = delete;
+  Popup &operator=(const Popup &) = delete;
+  uint32_t id() const { return id_; }
+  uint32_t height() const { return bounds_.height; }
+  int32_t gap() const;
+  bool prepare(const Notification &notification, uint32_t width, uint32_t height_limit);
+  bool show(uint64_t output_id, int32_t top);
   void hide();
+  bool release_context();
 
  private:
+  struct Bounds {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t top = 0;
+    bool operator==(const Bounds &) const = default;
+  };
+
   bool create(uint64_t output_id);
-  uint32_t measure_height(uint32_t limit, bool has_body);
+  uint32_t measure_height(bool has_body);
   bool resize();
   bool build_content(const char *language);
   bool set_content(const Notification &notification);
@@ -53,12 +68,30 @@ class Popup {
   plainroot_ui_widget *summary_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *scroll_ = nullptr;
-  std::array<int32_t, 4> margins_{};
-  uint32_t width_ = 0;
-  uint32_t height_ = 0;
-  uint32_t requested_height_ = 0;
-  uint32_t id_ = 0;
+  Bounds bounds_;
+  Bounds requested_bounds_;
+  uint32_t height_limit_ = 0;
+  const uint32_t id_;
   bool ready_ = false;
+  bool content_changed_ = false;
+};
+
+class PopupStack {
+ public:
+  PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
+             Popup::Callback shown, void *data);
+  ~PopupStack();
+  void refresh(const std::list<Notification> &notifications);
+
+ private:
+  plainroot_toolkit_application *application_;
+  Popup::Callback dismiss_;
+  Popup::Callback shown_;
+  void *data_;
+  std::list<Popup> visible_;
+  std::list<Popup> retired_;
+  unsigned cleanup_source_ = 0;
+  uint64_t output_id_ = 0;
 };
 
 }  // namespace plainroot::notifications

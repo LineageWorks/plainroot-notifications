@@ -86,8 +86,9 @@ live_notify_test ru --laptop
 The fixture checks that the popup paints at the upper trailing edge and
 uses the summary as its heading. It compares the native surface heights for
 a long body, a summary alone, and a short body while keeping the same
-notification ID and Wayland layer. It then clicks dismiss and checks that
-the layer closes. Look for the success line in
+notification ID and Wayland layer. It then fills the stack to verify
+newest-first order, overflow hiding and restoration, and per-card dismissal.
+Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and
 Hebrew place the popup at the upper left. In compact and enlarged-text

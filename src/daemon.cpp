@@ -103,7 +103,7 @@ class Daemon {
   explicit Daemon(plainroot_toolkit_application *application)
       : application_(application),
         loop_(application == nullptr ? g_main_loop_new(nullptr, FALSE) : nullptr),
-        popup_(application,
+        popups_(application,
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->close(id, 2); },
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->shown(id); }, this) {}
 
@@ -161,10 +161,7 @@ class Daemon {
 
     if (application_ != nullptr && plainroot_toolkit_application_set_outputs_changed_callback_v1(
         application_, [](void *data, plainroot_toolkit_application *) {
-          auto &daemon = *static_cast<Daemon *>(data);
-          daemon.popup_.hide();
-          daemon.visible_id_ = 0;
-          daemon.refresh_later();
+          static_cast<Daemon *>(data)->refresh_later();
         }, this) != PLAINROOT_TOOLKIT_RESULT_OK)
       return -EIO;
     return 0;
@@ -207,28 +204,15 @@ class Daemon {
     refresh_source_ = g_idle_add([](gpointer data) -> gboolean {
       auto &daemon = *static_cast<Daemon *>(data);
       daemon.refresh_source_ = 0;
-      daemon.refresh_popup();
+      if (daemon.application_ != nullptr) daemon.popups_.refresh(daemon.notifications_);
       daemon.schedule_expiry();
       return G_SOURCE_REMOVE;
     }, this);
   }
 
-  void refresh_popup() {
-    if (application_ == nullptr) return;
-    if (notifications_.empty()) {
-      popup_.hide();
-      visible_id_ = 0;
-      return;
-    }
-    // New messages can appear even when an older message has no timeout.
-    const auto &notice = notifications_.front();
-    if (visible_id_ == notice.id && notice.shown) return;
-    visible_id_ = popup_.show(notice) ? notice.id : 0;
-  }
-
   void shown(uint32_t id) {
     const auto entry = find(id);
-    if (entry == notifications_.end()) return;
+    if (entry == notifications_.end() || entry->shown) return;
     entry->start_timeout();
     schedule_expiry();
   }
@@ -309,13 +293,13 @@ class Daemon {
   static const sd_bus_vtable vtable_[];
   plainroot_toolkit_application *application_;
   GMainLoop *loop_;
-  Popup popup_;
+  PopupStack popups_;
   sd_bus *bus_ = nullptr;
   sd_bus_slot *slot_ = nullptr;
   GSource *watch_ = nullptr;
   std::list<Notification> notifications_;
   guint refresh_source_ = 0, expiry_source_ = 0, interrupt_ = 0, terminate_ = 0;
-  uint32_t visible_id_ = 0, next_id_ = 0;
+  uint32_t next_id_ = 0;
   bool failed_ = false;
 };
 

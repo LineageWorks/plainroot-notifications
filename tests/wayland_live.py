@@ -1,4 +1,4 @@
-"""Show, replace and dismiss a popup in a private Plainroot debug session."""
+"""Exercise notification popups in a private Plainroot debug session."""
 
 import json
 import os
@@ -36,10 +36,14 @@ def main():
     output = hypr("monitors")[0]
     width, height = output["width"], output["height"]
 
-    def layer():
+    def layers():
         levels = hypr("layers")[output["name"]]["levels"]
-        return next((entry for entry in levels["2"]
-                     if entry["namespace"] == "org.plainroot.Notifications"), None)
+        return sorted((entry for entry in levels["2"]
+                       if entry["namespace"] == "org.plainroot.Notifications"),
+                      key=lambda entry: entry["y"])
+
+    def layer():
+        return next(iter(layers()), None)
 
     def frame(geometry=None):
         selection = ["-o", output["name"]] if geometry is None else ["-g", geometry]
@@ -52,6 +56,25 @@ def main():
             ["grim", "-s", "1", "-t", "ppm", "-g", f"{x},{y} 1x1", "-"])
         assert pixel.startswith(b"P6\n1 1\n255\n"), pixel
         return tuple(pixel[-3:])
+
+    def addresses(stack):
+        return [item["address"] for item in stack]
+
+    def add_to_stack(previous, count, popup_height):
+        stack = layers()
+        if len(stack) != count or not all(item["h"] == popup_height for item in stack):
+            return None
+        if stack[0]["address"] in addresses(previous):
+            return None
+        if addresses(stack[1:]) != addresses(previous[:count - 1]):
+            return None
+        return stack
+
+    def forms_column(stack, gap):
+        return stack[-1]["y"] + stack[-1]["h"] <= height and all(
+            newer["x"] == older["x"] and newer["w"] == older["w"]
+            and newer["y"] + newer["h"] + gap == older["y"]
+            for newer, older in zip(stack, stack[1:]))
 
     with subprocess.Popen([locale, language, notifications / "po",
                            notifications / "plainroot-notificationsd"]) as daemon:
@@ -95,7 +118,7 @@ def main():
             assert short["address"] == original["address"], "restoring the body recreated the layer"
 
             normal_color = card_color(short, 8)
-            colors = {normal_color}
+            colors = {"normal": normal_color}
             for urgency in ("critical", "low", "normal"):
                 assert int(subprocess.check_output(
                     [*replace, "--urgency", urgency, summary, body], text=True)) == notification
@@ -104,10 +127,10 @@ def main():
                              "normal urgency did not restore the default card color")
                 else:
                     color = wait_for(
-                        lambda: (current := card_color(short, 8)) not in colors and current,
+                        lambda: (current := card_color(short, 8)) not in colors.values() and current,
                         f"{urgency} urgency did not change the card color")
                     assert card_color(short, 36) == color, "body and card backgrounds differ"
-                    colors.add(color)
+                    colors[urgency] = color
                 assert layer()["address"] == original["address"], "changing urgency recreated the layer"
 
             x = short["x"] + (36 if rtl else short["w"] - 36)
@@ -122,11 +145,62 @@ def main():
                      "a fresh summary-only notification opened at the wrong height")
             call("CloseNotification", str(standalone))
             wait_for(lambda: not layer(), "client close did not remove the summary-only popup")
+
+            notify = [notifications / "plainroot-notify", "--print-id", "--expire-time", "0"]
+            stack_body = body if height < 450 else "Long body for the notification stack. " * 40
+            popup_height = short["h"] if height < 450 else original["h"]
+            oldest = int(subprocess.check_output(
+                [*notify, "--urgency", "critical", "Oldest notification", stack_body], text=True))
+            stack = wait_for(lambda: add_to_stack([], 1, popup_height), "first stack entry missing")
+            oldest_address = stack[0]["address"]
+            oldest_color = colors["critical"]
+            wait_for(lambda: card_color(stack[0], 8) == oldest_color,
+                     "oldest stack entry did not paint its critical color")
+            newest = int(subprocess.check_output([*notify, "Stack entry 2", stack_body], text=True))
+            stack = wait_for(lambda: add_to_stack(stack, 2, popup_height), "second entry did not stack")
+            gap = stack[1]["y"] - stack[0]["y"] - popup_height
+            assert gap > 0, stack
+            top = stack[0]["y"]
+            bottom_clearance = 48
+            capacity = (height - top - bottom_clearance + gap) // (popup_height + gap)
+            assert capacity >= 2, capacity
+            for index in range(3, capacity + 2):
+                newest = int(subprocess.check_output(
+                    [*notify, f"Stack entry {index}", stack_body], text=True))
+                stack = wait_for(
+                    lambda: (current := add_to_stack(stack, min(index, capacity), popup_height))
+                    and current[0]["y"] == top and forms_column(current, gap) and current,
+                    f"stack entry {index} did not move earlier cards down")
+            assert oldest_address not in addresses(stack), "oldest popup did not hide"
+
+            newest_replace = [*notify, "--replace-id", str(newest), "Shorter top entry"]
+            assert int(subprocess.check_output(newest_replace, text=True)) == newest
+            wait_for(
+                lambda: (current := layers()) and addresses(current[:capacity]) == addresses(stack)
+                and current[0]["h"] == compact["h"]
+                and forms_column(current, gap) and current,
+                "shrinking the top entry did not reflow the stack in place")
+
+            call("CloseNotification", str(newest))
+            restored = wait_for(
+                lambda: (current := layers()) and len(current) == capacity
+                and addresses(current[:-1]) == addresses(stack[1:])
+                and current[0]["y"] == top and current[-1]["h"] == popup_height
+                and forms_column(current, gap)
+                and card_color(current[-1], 8) == oldest_color and current,
+                "oldest popup did not return after closing the newest")
+            x = restored[-1]["x"] + (36 if rtl else restored[-1]["w"] - 36)
+            y = restored[-1]["y"] + 30
+            subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
+            wait_for(lambda: addresses(layers()) == addresses(restored[:-1]),
+                     "dismissing the oldest popup affected other notifications")
+            assert call("CloseNotification", str(oldest), check=False).returncode != 0
         finally:
             daemon.terminate()
     assert daemon.returncode == 0
     print(f"{language} {width}×{height}: popup heights {original['h']} → {compact['h']} → "
           f"{short['h']}, urgency colors verified, same surface and dismissed.")
+    print(f"Notification column fits {capacity} cards and restores the oldest hidden card.")
 
 
 if __name__ == "__main__":

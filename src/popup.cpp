@@ -5,10 +5,14 @@
 #include <plainroot/ui/content.h>
 #include <plainroot/ui/style.h>
 
+#include <glib.h>
+
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <string_view>
 
 namespace plainroot::notifications {
@@ -18,6 +22,19 @@ constexpr uint32_t maximum_width = 360;
 constexpr uint32_t maximum_height = 184;
 constexpr int32_t edge_margin = 16;
 constexpr int32_t top_margin = 12;
+// Layer-shell positions the stack below the panel, while Toolkit reports the
+// full output height. Leave room for the status bar and the lower edge margin.
+constexpr int32_t bottom_clearance = 48;
+
+bool right_to_left() {
+  return plainroot_i18n_get_layout_direction_for_tag_v1(plainroot_i18n_language_tag_v1()) ==
+      PLAINROOT_I18N_LAYOUT_DIRECTION_RTL;
+}
+
+std::array<int32_t, 4> margins(int32_t top) {
+  const auto rtl = right_to_left();
+  return {top, rtl ? 0 : edge_margin, 0, rtl ? edge_margin : 0};
+}
 
 bool add(plainroot_ui_widget *parent, plainroot_ui_widget *child) {
   return plainroot_ui_widget_add_child_v1(parent, child) == PLAINROOT_UI_RESULT_OK;
@@ -53,24 +70,36 @@ plainroot_ui_context *create_context(const char *language) {
 
 }  // namespace
 
-Popup::Popup(plainroot_toolkit_application *application, Callback dismiss, Callback shown, void *data)
-    : application_(application), dismiss_(dismiss), shown_(shown), data_(data) {}
+Popup::Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
+             Callback shown, void *data)
+    : application_(application), dismiss_(dismiss), shown_(shown), data_(data), id_(id) {}
 
 Popup::~Popup() {
   hide();
-  if (context_ != nullptr) {
-    plainroot_toolkit_application_unfollow_active_theme_v1(application_, context_);
-    plainroot_ui_context_destroy(context_);
-  }
+  release_context();
 }
 
 void Popup::hide() {
   if (window_ != nullptr) plainroot_toolkit_window_destroy(window_);
   window_ = nullptr;
-  // Toolkit may defer window destruction until the end of event dispatch.
-  // Keep its borrowed UI context alive so another popup can reuse it.
-  id_ = 0;
   ready_ = false;
+}
+
+bool Popup::release_context() {
+  if (context_ == nullptr) return true;
+  // Toolkit rejects unfollow while any window still borrows this context.
+  if (plainroot_toolkit_application_unfollow_active_theme_v1(application_, context_) !=
+      PLAINROOT_TOOLKIT_RESULT_OK)
+    return false;
+  plainroot_ui_context_destroy(context_);
+  context_ = nullptr;
+  return true;
+}
+
+int32_t Popup::gap() const {
+  float gap = 8;
+  plainroot_ui_context_spacing_v2(context_, PLAINROOT_UI_SPACE_2, &gap);
+  return static_cast<int32_t>(std::ceil(gap));
 }
 
 bool Popup::build_content(const char *language) {
@@ -109,9 +138,9 @@ bool Popup::build_content(const char *language) {
   return true;
 }
 
-uint32_t Popup::measure_height(uint32_t limit, bool has_body) {
+uint32_t Popup::measure_height(bool has_body) {
   const plainroot_ui_rect_v1 area{sizeof(area), 0, 0,
-                                  static_cast<float>(width_), static_cast<float>(limit)};
+      static_cast<float>(bounds_.width), static_cast<float>(height_limit_)};
   if (plainroot_ui_context_layout_v1(context_, &area) != PLAINROOT_UI_RESULT_OK)
     return 0;
 
@@ -137,16 +166,13 @@ bool Popup::create(uint64_t output_id) {
   options.output_id = output_id;
   options.namespace_name = "org.plainroot.Notifications";
   options.layer = PLAINROOT_TOOLKIT_LAYER_TOP;
-  const bool rtl = plainroot_i18n_get_layout_direction_for_tag_v1(
-      plainroot_i18n_language_tag_v1()) == PLAINROOT_I18N_LAYOUT_DIRECTION_RTL;
   options.anchors = PLAINROOT_TOOLKIT_LAYER_ANCHOR_TOP |
-      (rtl ? PLAINROOT_TOOLKIT_LAYER_ANCHOR_LEFT : PLAINROOT_TOOLKIT_LAYER_ANCHOR_RIGHT);
-  options.width = width_;
-  options.height = height_;
+      (right_to_left() ? PLAINROOT_TOOLKIT_LAYER_ANCHOR_LEFT : PLAINROOT_TOOLKIT_LAYER_ANCHOR_RIGHT);
+  options.width = bounds_.width;
+  options.height = bounds_.height;
   options.keyboard_interactivity = PLAINROOT_TOOLKIT_LAYER_KEYBOARD_NONE;
   options.ui_context = context_;
-  margins_ = {top_margin, rtl ? 0 : edge_margin, 0, rtl ? edge_margin : 0};
-  std::ranges::copy(margins_, options.margins);
+  std::ranges::copy(margins(bounds_.top), options.margins);
   options.transparent = 1;
   if (plainroot_toolkit_window_create_layer_v1(application_, &options,
           [](void *data, plainroot_toolkit_window *) {
@@ -155,7 +181,7 @@ bool Popup::create(uint64_t output_id) {
             return 1;
           }, this, &window_, nullptr, 0) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
-  requested_height_ = height_;
+  requested_bounds_ = bounds_;
   return plainroot_toolkit_window_set_ready_callback_v1(window_,
       [](void *data, plainroot_toolkit_window *) {
         auto &popup = *static_cast<Popup *>(data);
@@ -211,40 +237,100 @@ bool Popup::set_content(const Notification &notice) {
 }
 
 bool Popup::resize() {
-  if (height_ == requested_height_) return true;
-  if (plainroot_toolkit_layer_window_set_bounds_v1(window_, width_, height_, margins_.data()) !=
-      PLAINROOT_TOOLKIT_RESULT_OK)
+  if (bounds_ == requested_bounds_) return true;
+  const auto insets = margins(bounds_.top);
+  if (plainroot_toolkit_layer_window_set_bounds_v1(
+          window_, bounds_.width, bounds_.height, insets.data()) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
-  requested_height_ = height_;
+  requested_bounds_ = bounds_;
   return true;
 }
 
-bool Popup::show(const Notification &notice) {
-  plainroot_toolkit_output_v1 output{};
-  output.struct_size = sizeof(output);
-  if (plainroot_toolkit_application_get_output_v1(application_, 0, &output) !=
-          PLAINROOT_TOOLKIT_RESULT_OK || output.width_logical < 160 ||
-      output.height_logical <= 2 * top_margin)
-    return false;
-
+bool Popup::prepare(const Notification &notice, uint32_t width, uint32_t height_limit) {
   if (context_ == nullptr) {
     if (!build_content(plainroot_i18n_language_tag_v1())) return false;
     plainroot_toolkit_application_follow_active_theme_v1(application_, context_, nullptr, 0);
   }
-  if (window_ == nullptr)
-    width_ = std::min(maximum_width, output.width_logical - 2 * edge_margin);
+  if (notice.shown && bounds_.height != 0 && bounds_.width == width && height_limit_ == height_limit)
+    return true;
+  bounds_.width = width;
+  height_limit_ = height_limit;
+  bounds_.height = set_content(notice) ? measure_height(!notice.body.empty()) : 0;
+  content_changed_ = bounds_.height != 0;
+  return content_changed_;
+}
 
-  const auto limit = std::min(maximum_height, output.height_logical - 2 * top_margin);
-  height_ = set_content(notice) ? measure_height(limit, !notice.body.empty()) : 0;
-  if (height_ == 0 || (window_ == nullptr && !create(output.output_id)) ||
-      (ready_ && !resize()) ||
-      plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK) {
-    hide();
+bool Popup::show(uint64_t output_id, int32_t top) {
+  bounds_.top = top;
+  if (window_ == nullptr && !create(output_id)) return false;
+  if (ready_ && !resize()) return false;
+  if (content_changed_ && plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
-  }
-  id_ = notice.id;
-  if (ready_) shown_(data_, id_);
+  if (content_changed_ && ready_) shown_(data_, id_);
+  content_changed_ = false;
   return true;
+}
+
+PopupStack::PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
+                       Popup::Callback shown, void *data)
+    : application_(application), dismiss_(dismiss), shown_(shown), data_(data) {}
+
+PopupStack::~PopupStack() {
+  if (cleanup_source_ != 0) g_source_remove(cleanup_source_);
+}
+
+void PopupStack::refresh(const std::list<Notification> &notifications) {
+  plainroot_toolkit_output_v1 output{};
+  output.struct_size = sizeof(output);
+  const bool fits_output = plainroot_toolkit_application_get_output_v1(application_, 0, &output) ==
+          PLAINROOT_TOOLKIT_RESULT_OK && output.width_logical >= 160 &&
+      output.height_logical > top_margin + bottom_clearance;
+  if (output.output_id != output_id_) {
+    for (auto &popup : visible_) popup.hide();
+    retired_.splice(retired_.end(), visible_);
+    output_id_ = output.output_id;
+  }
+
+  std::list<Popup> next;
+  if (fits_output) {
+    const auto width = std::min(maximum_width, output.width_logical - 2 * edge_margin);
+    const auto bottom = std::min(output.height_logical, static_cast<uint32_t>(INT32_MAX)) -
+        bottom_clearance;
+    const auto limit = std::min(maximum_height, bottom - top_margin);
+    uint32_t top = top_margin;
+    for (const auto &notice : notifications) {
+      if (top >= bottom) break;
+      auto popup = std::ranges::find(visible_, notice.id, &Popup::id);
+      if (popup == visible_.end()) {
+        try {
+          popup = visible_.emplace(visible_.end(), application_, notice.id, dismiss_, shown_, data_);
+        } catch (const std::bad_alloc &) {
+          break;
+        }
+      }
+      if (!popup->prepare(notice, width, limit)) continue;
+      if (popup->height() > bottom - top) break;
+      if (!popup->show(output_id_, static_cast<int32_t>(top))) continue;
+      top += popup->height() + static_cast<uint32_t>(popup->gap());
+      next.splice(next.end(), visible_, popup);
+    }
+  }
+  for (auto &popup : visible_) popup.hide();
+  retired_.splice(retired_.end(), visible_);
+  visible_.swap(next);
+
+  if (!retired_.empty() && cleanup_source_ == 0) {
+    cleanup_source_ = g_idle_add([](gpointer data) -> gboolean {
+      auto &stack = *static_cast<PopupStack *>(data);
+      for (auto popup = stack.retired_.begin(); popup != stack.retired_.end();) {
+        if (popup->release_context()) popup = stack.retired_.erase(popup);
+        else ++popup;
+      }
+      if (!stack.retired_.empty()) return G_SOURCE_CONTINUE;
+      stack.cleanup_source_ = 0;
+      return G_SOURCE_REMOVE;
+    }, this);
+  }
 }
 
 }  // namespace plainroot::notifications
