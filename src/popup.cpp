@@ -1,7 +1,9 @@
 #include "notifications.hpp"
 
 #include <plainroot/i18n/i18n.h>
+#include <plainroot/notifications/client.h>
 #include <plainroot/ui/content.h>
+#include <plainroot/ui/style.h>
 
 #include <algorithm>
 #include <cmath>
@@ -164,16 +166,47 @@ bool Popup::create(uint64_t output_id) {
 }
 
 bool Popup::set_content(const Notification &notice) {
+  uint32_t body_color = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
+  std::array<plainroot_ui_style_rule_v2, 4> rules{};
+  size_t rule_count = 0;
+  if (notice.urgency == PLAINROOT_NOTIFICATION_CRITICAL ||
+      notice.urgency == PLAINROOT_NOTIFICATION_LOW) {
+    struct Colors { uint32_t surface; uint32_t foreground; };
+    const auto colors = notice.urgency == PLAINROOT_NOTIFICATION_CRITICAL
+        ? Colors{PLAINROOT_UI_COLOR_ERROR_V3, PLAINROOT_UI_COLOR_ON_ERROR_V3}
+        : Colors{PLAINROOT_UI_COLOR_INFO_V5, PLAINROOT_UI_COLOR_ON_INFO_V5};
+    body_color = colors.foreground;
+    auto &[card, body_scroll, summary, dismiss] = rules;
+    for (auto &rule : rules) {
+      rule.struct_size = sizeof(rule);
+      rule.declarations.struct_size = sizeof(rule.declarations);
+      rule.declarations.base.struct_size = sizeof(rule.declarations.base);
+    }
+    card.widget_role = PLAINROOT_UI_WIDGET_CARD;
+    card.declarations.property_mask = PLAINROOT_UI_STYLE_SURFACE_COLOR_ROLE_V2;
+    card.declarations.surface_color_role = colors.surface;
+    body_scroll = card;
+    body_scroll.widget_role = PLAINROOT_UI_WIDGET_SCROLL_AREA;
+    summary.widget_role = PLAINROOT_UI_WIDGET_LABEL;
+    summary.declarations.base.property_mask = PLAINROOT_UI_STYLE_TEXT_COLOR_ROLE;
+    summary.declarations.base.text_color_role = body_color;
+    dismiss = summary;
+    dismiss.widget_role = PLAINROOT_UI_WIDGET_BUTTON;
+    rule_count = rules.size();
+  }
+
   const std::string_view summary = notice.summary.empty()
       ? tr("Notification") : std::string_view(notice.summary);
   const bool has_body = !notice.body.empty();
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
-  return plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
+  return plainroot_ui_context_set_style_rules_v2(context_, rules.data(), rule_count) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_rich_text_clear_v1(body_) == PLAINROOT_UI_RESULT_OK &&
       (!has_body || plainroot_ui_rich_text_append_v1(
-          body_, notice.body.data(), notice.body.size(), PLAINROOT_UI_COLOR_ON_SURFACE_V3,
+          body_, notice.body.data(), notice.body.size(), body_color,
           0, nullptr, 0, nullptr, nullptr) == PLAINROOT_UI_RESULT_OK);
 }
 

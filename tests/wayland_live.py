@@ -45,6 +45,14 @@ def main():
         selection = ["-o", output["name"]] if geometry is None else ["-g", geometry]
         return subprocess.check_output(["grim", *selection, "-"])
 
+    def card_color(popup, bottom_inset):
+        x = popup["x"] + popup["w"] // 2
+        y = popup["y"] + popup["h"] - bottom_inset
+        pixel = subprocess.check_output(
+            ["grim", "-s", "1", "-t", "ppm", "-g", f"{x},{y} 1x1", "-"])
+        assert pixel.startswith(b"P6\n1 1\n255\n"), pixel
+        return tuple(pixel[-3:])
+
     with subprocess.Popen([locale, language, notifications / "po",
                            notifications / "plainroot-notificationsd"]) as daemon:
         try:
@@ -69,9 +77,9 @@ def main():
             header = f'{original["x"]},{original["y"]} {original["w"]}x{header_height}'
             first_header = frame(header)
             replace = [notifications / "plainroot-notify", "--replace-id", str(notification),
-                       "--print-id", "--expire-time", "0", "--app-name", "Fixture",
-                       "Replacement summary"]
-            assert int(subprocess.check_output(replace, text=True)) == notification
+                       "--print-id", "--expire-time", "0", "--app-name", "Fixture"]
+            summary = "Replacement summary"
+            assert int(subprocess.check_output([*replace, summary], text=True)) == notification
             wait_for(lambda: frame(header) != first_header,
                      "the heading did not update when the summary changed")
             compact = wait_for(
@@ -79,12 +87,28 @@ def main():
                 "the surface did not shrink to the header")
             assert compact["address"] == original["address"], "replacement recreated the layer"
 
-            assert int(subprocess.check_output([*replace, "بعض النصوص • הודעת בדיקה"],
-                                               text=True)) == notification
+            body = "بعض النصوص • הודעת בדיקה"
+            assert int(subprocess.check_output([*replace, summary, body], text=True)) == notification
             short = wait_for(
                 lambda: (current := layer()) and compact["h"] < current["h"] < original["h"] and current,
                 "the surface did not grow to fit a short body")
             assert short["address"] == original["address"], "restoring the body recreated the layer"
+
+            normal_color = card_color(short, 8)
+            colors = {normal_color}
+            for urgency in ("critical", "low", "normal"):
+                assert int(subprocess.check_output(
+                    [*replace, "--urgency", urgency, summary, body], text=True)) == notification
+                if urgency == "normal":
+                    wait_for(lambda: card_color(short, 8) == normal_color,
+                             "normal urgency did not restore the default card color")
+                else:
+                    color = wait_for(
+                        lambda: (current := card_color(short, 8)) not in colors and current,
+                        f"{urgency} urgency did not change the card color")
+                    assert card_color(short, 36) == color, "body and card backgrounds differ"
+                    colors.add(color)
+                assert layer()["address"] == original["address"], "changing urgency recreated the layer"
 
             x = short["x"] + (36 if rtl else short["w"] - 36)
             y = short["y"] + 30
@@ -102,7 +126,7 @@ def main():
             daemon.terminate()
     assert daemon.returncode == 0
     print(f"{language} {width}×{height}: popup heights {original['h']} → {compact['h']} → "
-          f"{short['h']}, same surface and dismissed.")
+          f"{short['h']}, urgency colors verified, same surface and dismissed.")
 
 
 if __name__ == "__main__":
