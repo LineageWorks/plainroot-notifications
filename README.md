@@ -51,4 +51,5 @@ PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_EXIT_SESSION_ON_APP_EXIT=1 \
 ```
 
 The Meson suite exercises the freedesktop service on a private D-Bus
-session without a display.
+session without a display. See the [live test plans](LIVE-TESTING.md) for the
+Wayland profile matrix, CLI regression, and staged activation checks.
