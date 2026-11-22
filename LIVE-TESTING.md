@@ -94,6 +94,16 @@ wrap and can be scrolled, the summary and close button fit, and Arabic and
 Hebrew place the popup at the upper left. In compact and enlarged-text
 cases, the dismiss button should stay reachable.
 
+Run the panel history fixture in the same private debug session setup. It
+starts the panel before the notification daemon and verifies live insertion,
+newest-first order, and exclusion of clicked or dismissed popups.
+
+```sh
+PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
+  PLAINROOT_DEBUG_EXIT_SESSION_ON_APP_EXIT=1 just debug-session --phone -- \
+  python3 -B plainroot-notifications/tests/panel_history_live.py build en
+```
+
 ## 3. Verify staged activation and the notification lifecycle
 
 Run `just stage` to refresh the staged files and open a clean Wayland

@@ -22,10 +22,13 @@ open for explicit dismissal. The active queue is limited to 64 entries.
 Once an older entry becomes visible again, any timeout already started still
 applies.
 
-The daemon advertises body text. Clients can send hints or action descriptors
-from the standard protocol. The first release uses the urgency hint and
-supports text popups. Images, actions, sounds, and notification history are
-future work.
+The panel's Notifications tab shows up to 64 notifications that expired
+without a click or scroll, newest first. Dismissed, withdrawn, and transient
+notifications stay out of this list. The daemon keeps this history in memory
+for its lifetime and exposes it through the typed notification client.
+
+The daemon advertises body text and handles the standard `urgency` and
+`transient` hints. Images, actions, and sounds are future work.
 
 ## Send and close notifications
 

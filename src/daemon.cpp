@@ -1,11 +1,11 @@
 #include "notifications.hpp"
+#include "bus_watch.h"
 #include "protocol.h"
 
 #include <plainroot/i18n/i18n.h>
 #include <plainroot/notifications/client.h>
 
 #include <glib-unix.h>
-#include <poll.h>
 #include <signal.h>
 #include <systemd/sd-bus.h>
 
@@ -36,47 +36,7 @@ namespace {
 constexpr size_t maximum_active = 64;
 constexpr size_t maximum_body_bytes = 16384;
 
-struct BusWatch {
-  GSource source;
-  sd_bus *bus;
-  gpointer tag;
-  unsigned events;
-  uint64_t deadline;
-};
-
-GSourceFuncs watch_functions{
-    [](GSource *source, gint *timeout) -> gboolean {
-      auto &watch = *reinterpret_cast<BusWatch *>(source);
-      *timeout = -1;
-      const auto events = sd_bus_get_events(watch.bus);
-      if (events < 0 || sd_bus_get_timeout(watch.bus, &watch.deadline) < 0) return TRUE;
-      unsigned mask = G_IO_ERR | G_IO_HUP | G_IO_NVAL;
-      if ((events & POLLIN) != 0) mask |= G_IO_IN;
-      if ((events & POLLOUT) != 0) mask |= G_IO_OUT;
-      if ((events & POLLPRI) != 0) mask |= G_IO_PRI;
-      // GLib signals its wake descriptor even when given the same mask.
-      if (mask != watch.events) {
-        g_source_modify_unix_fd(source, watch.tag, static_cast<GIOCondition>(mask));
-        watch.events = mask;
-      }
-      if (watch.deadline == UINT64_MAX) return FALSE;
-      const auto now = static_cast<uint64_t>(g_get_monotonic_time());
-      if (watch.deadline <= now) return TRUE;
-      const auto remaining = watch.deadline - now;
-      *timeout = static_cast<gint>(std::min<uint64_t>(
-          G_MAXINT, remaining / 1000 + (remaining % 1000 != 0)));
-      return FALSE;
-    },
-    [](GSource *source) -> gboolean {
-      const auto &watch = *reinterpret_cast<const BusWatch *>(source);
-      return watch.deadline <= static_cast<uint64_t>(g_get_monotonic_time()) ||
-          g_source_query_unix_fd(source, watch.tag) != 0;
-    },
-    [](GSource *, GSourceFunc callback, gpointer data) { return callback(data); },
-    nullptr, nullptr, nullptr,
-};
-
-int read_urgency(sd_bus_message *message, uint8_t &urgency) {
+int read_hints(sd_bus_message *message, uint8_t &urgency, bool &transient) {
   int status = sd_bus_message_enter_container(message, 'a', "{sv}");
   if (status <= 0) return status < 0 ? status : -EBADMSG;
   while ((status = sd_bus_message_enter_container(message, 'e', "sv")) > 0) {
@@ -90,6 +50,13 @@ int read_urgency(sd_bus_message *message, uint8_t &urgency) {
           (status = sd_bus_message_read(message, "y", &urgency)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
+    } else if (std::strcmp(key, "transient") == 0 && std::strcmp(contents, "b") == 0) {
+      int value = 0;
+      if ((status = sd_bus_message_enter_container(message, 'v', "b")) <= 0 ||
+          (status = sd_bus_message_read(message, "b", &value)) <= 0 ||
+          (status = sd_bus_message_exit_container(message)) < 0)
+        return status < 0 ? status : -EBADMSG;
+      transient = value != 0;
     } else if ((status = sd_bus_message_skip(message, "v")) < 0) {
       return status;
     }
@@ -105,7 +72,8 @@ class Daemon {
         loop_(application == nullptr ? g_main_loop_new(nullptr, FALSE) : nullptr),
         popups_(application,
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->close(id, 2); },
-            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->shown(id); }, this) {}
+            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->shown(id); },
+            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->interact(id); }, this) {}
 
   ~Daemon() {
     for (const auto source : {refresh_source_, expiry_source_, interrupt_, terminate_})
@@ -118,6 +86,7 @@ class Daemon {
       plainroot_toolkit_application_set_outputs_changed_callback_v1(application_, nullptr, nullptr);
     if (loop_ != nullptr) g_main_loop_unref(loop_);
     sd_bus_slot_unref(slot_);
+    sd_bus_slot_unref(history_slot_);
     sd_bus_flush_close_unref(bus_);
   }
 
@@ -127,17 +96,12 @@ class Daemon {
     status = sd_bus_add_object_vtable(bus_, &slot_, NOTIFICATIONS_PATH,
                                      NOTIFICATIONS_INTERFACE, vtable_, this);
     if (status < 0) return status;
+    status = sd_bus_add_object_vtable(bus_, &history_slot_, NOTIFICATIONS_PATH,
+                                     NOTIFICATION_HISTORY_INTERFACE, history_vtable_, this);
+    if (status < 0) return status;
     status = sd_bus_request_name(bus_, NOTIFICATIONS_INTERFACE, 0);
     if (status < 0) return status;
-    const int fd = sd_bus_get_fd(bus_);
-    if (fd < 0) return fd;
-    watch_ = g_source_new(&watch_functions, sizeof(BusWatch));
-    auto &watch = *reinterpret_cast<BusWatch *>(watch_);
-    watch.bus = bus_;
-    watch.events = G_IO_IN;
-    watch.deadline = UINT64_MAX;
-    watch.tag = g_source_add_unix_fd(watch_, fd, G_IO_IN);
-    g_source_set_callback(watch_, [](gpointer data) -> gboolean {
+    watch_ = notification_bus_watch_attach(bus_, [](gpointer data) -> gboolean {
       auto &daemon = *static_cast<Daemon *>(data);
       for (unsigned i = 0; i < 32; ++i) {
         const auto status = sd_bus_process(daemon.bus_, nullptr);
@@ -150,8 +114,8 @@ class Daemon {
         }
       }
       return G_SOURCE_CONTINUE;
-    }, this, nullptr);
-    g_source_attach(watch_, nullptr);
+    }, this);
+    if (watch_ == nullptr) return -EIO;
     const auto quit = [](gpointer data) -> gboolean {
       static_cast<Daemon *>(data)->quit();
       return G_SOURCE_CONTINUE;
@@ -217,6 +181,34 @@ class Daemon {
     schedule_expiry();
   }
 
+  void interact(uint32_t id) {
+    const auto entry = find(id);
+    if (entry != notifications_.end()) entry->interacted = true;
+  }
+
+  void expire_due() {
+    const auto now = Notification::Clock::now();
+    auto history_position = history_.begin();
+    bool history_changed = false;
+    for (auto entry = notifications_.begin(); entry != notifications_.end();) {
+      const auto current = entry++;
+      if (!current->deadline || *current->deadline > now) continue;
+      closed(current->id, 1);
+      if (current->interacted || current->transient) {
+        notifications_.erase(current);
+      } else {
+        history_.splice(history_position, notifications_, current);
+        history_changed = true;
+      }
+    }
+    if (history_changed) {
+      while (history_.size() > PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1)
+        history_.pop_back();
+      (void)sd_bus_emit_properties_changed(bus_, NOTIFICATIONS_PATH,
+          NOTIFICATION_HISTORY_INTERFACE, NOTIFICATION_HISTORY_PROPERTY, nullptr);
+    }
+  }
+
   void schedule_expiry() {
     if (expiry_source_ != 0) g_source_remove(expiry_source_);
     expiry_source_ = 0;
@@ -231,16 +223,7 @@ class Daemon {
         [](gpointer data) -> gboolean {
           auto &daemon = *static_cast<Daemon *>(data);
           daemon.expiry_source_ = 0;
-          const auto now = Notification::Clock::now();
-          for (auto entry = daemon.notifications_.begin(); entry != daemon.notifications_.end();) {
-            if (!entry->deadline || *entry->deadline > now) {
-              ++entry;
-              continue;
-            }
-            const auto id = entry->id;
-            entry = daemon.notifications_.erase(entry);
-            daemon.closed(id, 1);
-          }
+          daemon.expire_due();
           daemon.refresh_later();
           return G_SOURCE_REMOVE;
         }, this);
@@ -251,10 +234,11 @@ class Daemon {
     const char *application = nullptr, *icon = nullptr, *summary = nullptr, *body = nullptr;
     uint32_t replaces = 0;
     uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
+    bool transient = false;
     int32_t timeout = -1;
     int status = sd_bus_message_read(message, "susss", &application, &replaces, &icon, &summary, &body);
     if (status < 0 || (status = sd_bus_message_skip(message, "as")) < 0 ||
-        (status = read_urgency(message, urgency)) < 0 ||
+        (status = read_hints(message, urgency, transient)) < 0 ||
         (status = sd_bus_message_read(message, "i", &timeout)) < 0)
       return status;
     if (timeout < -1 || std::strlen(application) > 1024 ||
@@ -270,10 +254,15 @@ class Daemon {
       if (is_new && daemon.next_id_ == std::numeric_limits<uint32_t>::max())
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
       const auto id = is_new ? ++daemon.next_id_ : replaces;
-      Notification notice{id, summary, body, urgency, timeout, false, std::nullopt};
+      Notification notice{.id = id, .summary = summary, .body = body,
+                          .urgency = urgency, .timeout_ms = timeout,
+                          .transient = transient, .deadline = std::nullopt};
       if (daemon.application_ == nullptr) notice.start_timeout();
       if (is_new) daemon.notifications_.push_front(std::move(notice));
-      else *entry = std::move(notice);
+      else {
+        notice.interacted = entry->interacted;
+        *entry = std::move(notice);
+      }
       daemon.refresh_later();
       return sd_bus_reply_method_return(message, "u", id);
     } catch (const std::bad_alloc &) {
@@ -291,13 +280,16 @@ class Daemon {
   }
 
   static const sd_bus_vtable vtable_[];
+  static const sd_bus_vtable history_vtable_[];
   plainroot_toolkit_application *application_;
   GMainLoop *loop_;
   PopupStack popups_;
   sd_bus *bus_ = nullptr;
   sd_bus_slot *slot_ = nullptr;
+  sd_bus_slot *history_slot_ = nullptr;
   GSource *watch_ = nullptr;
   std::list<Notification> notifications_;
+  std::list<Notification> history_;
   guint refresh_source_ = 0, expiry_source_ = 0, interrupt_ = 0, terminate_ = 0;
   uint32_t next_id_ = 0;
   bool failed_ = false;
@@ -317,6 +309,23 @@ const sd_bus_vtable Daemon::vtable_[]{
           "Lineage Works", PLAINROOT_NOTIFICATIONS_VERSION, "1.3");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL("NotificationClosed", "uu", 0),
+    SD_BUS_VTABLE_END,
+};
+
+const sd_bus_vtable Daemon::history_vtable_[]{
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY, NOTIFICATION_HISTORY_SIGNATURE,
+        [](sd_bus *, const char *, const char *, const char *, sd_bus_message *reply,
+           void *data, sd_bus_error *) {
+          int status = sd_bus_message_open_container(reply, 'a', "(uss)");
+          if (status < 0) return status;
+          for (const auto &entry : static_cast<Daemon *>(data)->history_) {
+            status = sd_bus_message_append(reply, "(uss)", entry.id,
+                                           entry.summary.c_str(), entry.body.c_str());
+            if (status < 0) return status;
+          }
+          return sd_bus_message_close_container(reply);
+        }, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_VTABLE_END,
 };
 

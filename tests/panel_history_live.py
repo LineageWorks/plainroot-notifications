@@ -1,0 +1,104 @@
+"""Exercise missed notifications in the panel on a private Wayland session."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from protocol import call, history, owns_name
+from wayland_live import hypr, wait_for
+
+
+def main():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    assert runtime and runtime == os.environ.get("PLAINROOT_DEBUG_SESSION_RUNTIME_DIR")
+    build, language = Path(sys.argv[1]).resolve(), sys.argv[2]
+    root = Path(__file__).resolve().parents[2]
+    notifications = build / "plainroot-notifications"
+    panel_build = build / "plainroot-panel"
+    locale = root / "scripts/run-localized.sh"
+    pointer = build / "plainroot-editor/plainroot-editor-virtual-pointer"
+    monitor = hypr("monitors")[0]
+    width, height = monitor["width"], monitor["height"]
+    rtl = language in ("ar", "he")
+
+    def layer(namespace):
+        return next((entry for entry in hypr("layers")[monitor["name"]]["levels"]["2"]
+                     if entry["namespace"] == namespace and entry["h"] > 0), None)
+
+    def popup():
+        return layer("org.plainroot.Notifications")
+
+    def menu_view():
+        left = 0 if rtl else max(0, width - 368)
+        return subprocess.check_output(["grim", "-g",
+            f"{left},240 {min(width, 368)}x{min(height, 540) - 240}", "-"])
+
+    def click(x, y):
+        subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
+
+    def send(timeout, summary, *body):
+        return int(subprocess.check_output([notifications / "plainroot-notify", "--print-id",
+            "--expire-time", str(timeout), summary, *body], text=True))
+
+    def expire(summary, *body):
+        send(800, summary, *body)
+        wait_for(popup, f"{summary} did not appear")
+        wait_for(lambda: not popup(), f"{summary} did not expire")
+
+    def toggle_menu():
+        click(26 if rtl else width - 26, 18)
+
+    with subprocess.Popen([locale, language, panel_build / "po", panel_build / "plainroot-panel",
+                           "--config", root / "plainroot-panel/examples/config.lua"]) as panel:
+        try:
+            wait_for(lambda: layer("org.plainroot.Panel"), "panel did not start")
+            subprocess.run(["hyprctl", "dismissnotify"], check=True, stdout=subprocess.DEVNULL)
+            assert not owns_name(), "watching history started a daemon"
+            desktop = menu_view()
+            toggle_menu()
+            empty = wait_for(lambda: (current := menu_view()) != desktop and current,
+                             "empty notification tab did not appear")
+
+            with subprocess.Popen([locale, language, notifications / "po",
+                                   notifications / "plainroot-notificationsd"]) as daemon:
+                try:
+                    wait_for(owns_name, "daemon did not start")
+                    expire("Missed notification", "A wrapped message. إشعار התראה " * 8)
+                    assert "Missed notification" in history()
+                    first = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
+                                     "open notification tab did not receive the first entry")
+
+                    click(width // 2, height - 4)
+                    wait_for(lambda: menu_view() == desktop, "the panel menu did not close")
+
+                    send(1800, "Interacted popup", "This entry should stay out of the panel.")
+                    notice = wait_for(popup, "popup for interaction missing")
+                    click(notice["x"] + notice["w"] // 2, notice["y"] + 54)
+                    wait_for(lambda: not popup(), "interacted popup did not expire")
+                    assert "Interacted popup" not in history()
+
+                    dismissed = send(4000, "Dismissed popup")
+                    notice = wait_for(popup, "popup for dismissal missing")
+                    click(notice["x"] + (36 if rtl else notice["w"] - 36), notice["y"] + 30)
+                    wait_for(lambda: not popup(), "dismiss button did not close its popup")
+                    assert call("CloseNotification", str(dismissed), check=False).returncode != 0
+                    assert "Dismissed popup" not in history()
+
+                    expire("Latest missed notification")
+                    stored = history()
+                    assert stored.index("Latest missed notification") < stored.index("Missed notification")
+                    toggle_menu()
+                    wait_for(lambda: menu_view() not in (desktop, empty, first),
+                             "reopened tab did not show the latest missed notification")
+                finally:
+                    daemon.terminate()
+            wait_for(lambda: menu_view() == empty, "panel did not clear history after daemon exit")
+            assert daemon.returncode == 0 and panel.poll() is None
+        finally:
+            panel.terminate()
+    print(f"{language} {width}×{height}: panel history updates live and excludes interacted popups.")
+
+
+if __name__ == "__main__":
+    main()

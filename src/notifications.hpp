@@ -22,6 +22,8 @@ struct Notification {
   uint8_t urgency = 1;
   int32_t timeout_ms = -1;
   bool shown = false;
+  bool interacted = false;
+  bool transient = false;
   std::optional<Clock::time_point> deadline;
 
   void start_timeout();
@@ -32,7 +34,7 @@ class Popup {
   using Callback = void (*)(void *, uint32_t);
 
   Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
-        Callback shown, void *data);
+        Callback shown, Callback interact, void *data);
   ~Popup();
   Popup(const Popup &) = delete;
   Popup &operator=(const Popup &) = delete;
@@ -61,6 +63,7 @@ class Popup {
   plainroot_toolkit_application *application_;
   Callback dismiss_;
   Callback shown_;
+  Callback interact_;
   void *data_;
   plainroot_toolkit_window *window_ = nullptr;
   plainroot_ui_context *context_ = nullptr;
@@ -79,7 +82,7 @@ class Popup {
 class PopupStack {
  public:
   PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
-             Popup::Callback shown, void *data);
+             Popup::Callback shown, Popup::Callback interact, void *data);
   ~PopupStack();
   void refresh(const std::list<Notification> &notifications);
 
@@ -87,6 +90,7 @@ class PopupStack {
   plainroot_toolkit_application *application_;
   Popup::Callback dismiss_;
   Popup::Callback shown_;
+  Popup::Callback interact_;
   void *data_;
   std::list<Popup> visible_;
   std::list<Popup> retired_;

@@ -71,8 +71,9 @@ plainroot_ui_context *create_context(const char *language) {
 }  // namespace
 
 Popup::Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
-             Callback shown, void *data)
-    : application_(application), dismiss_(dismiss), shown_(shown), data_(data), id_(id) {}
+             Callback shown, Callback interact, void *data)
+    : application_(application), dismiss_(dismiss), shown_(shown), interact_(interact),
+      data_(data), id_(id) {}
 
 Popup::~Popup() {
   hide();
@@ -124,10 +125,31 @@ bool Popup::build_content(const char *language) {
       context_, PLAINROOT_UI_ALIGN_STRETCH, PLAINROOT_UI_ALIGN_START, 0);
   auto *body_padding = plainroot_ui_padding_create_v1(context_, 0, gap, 0, 0, 0);
   body_ = plainroot_ui_rich_text_create_v1(context_, 0, 0);
+  const auto pointer = [](void *data, plainroot_ui_widget *, const plainroot_ui_event_v1 *event,
+                          uint8_t *) {
+    if (event->type == PLAINROOT_UI_EVENT_POINTER_DOWN) {
+      auto &popup = *static_cast<Popup *>(data);
+      popup.interact_(popup.data_, popup.id_);
+    }
+    return PLAINROOT_UI_RESULT_OK;
+  };
+  const auto scroll = [](void *data, plainroot_ui_widget *, float x, float y, uint8_t *) {
+    if (x != 0 || y != 0) {
+      auto &popup = *static_cast<Popup *>(data);
+      popup.interact_(popup.data_, popup.id_);
+    }
+    return PLAINROOT_UI_RESULT_OK;
+  };
   if (!add(card, column) || !add(column, header_) ||
       !add(header_, summary_) || !add(header_, close) || !add(column, scroll_) ||
       !add(scroll_, body_layout) || !add(body_layout, body_padding) ||
       !add(body_padding, body_) ||
+      plainroot_ui_widget_set_input_callbacks_v1(card, pointer, nullptr, scroll, this) !=
+          PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_widget_set_input_callbacks_v1(body_, pointer, nullptr, nullptr, this) !=
+          PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_widget_set_input_callbacks_v1(scroll_, pointer, nullptr, nullptr, this) !=
+          PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_label_set_typography_v1(summary_, PLAINROOT_UI_LABEL_TITLE_MEDIUM) !=
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_context_set_root_v1(context_, card) != PLAINROOT_UI_RESULT_OK) {
@@ -182,6 +204,13 @@ bool Popup::create(uint64_t output_id) {
           }, this, &window_, nullptr, 0) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
   requested_bounds_ = bounds_;
+  if (plainroot_toolkit_window_set_context_menu_callback_v1(window_,
+          [](void *data, plainroot_toolkit_window *, uint32_t, float, float) -> uint32_t {
+            auto &popup = *static_cast<Popup *>(data);
+            popup.interact_(popup.data_, popup.id_);
+            return 0;
+          }, this) != PLAINROOT_TOOLKIT_RESULT_OK)
+    return false;
   return plainroot_toolkit_window_set_ready_callback_v1(window_,
       [](void *data, plainroot_toolkit_window *) {
         auto &popup = *static_cast<Popup *>(data);
@@ -272,8 +301,8 @@ bool Popup::show(uint64_t output_id, int32_t top) {
 }
 
 PopupStack::PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
-                       Popup::Callback shown, void *data)
-    : application_(application), dismiss_(dismiss), shown_(shown), data_(data) {}
+                       Popup::Callback shown, Popup::Callback interact, void *data)
+    : application_(application), dismiss_(dismiss), shown_(shown), interact_(interact), data_(data) {}
 
 PopupStack::~PopupStack() {
   if (cleanup_source_ != 0) g_source_remove(cleanup_source_);
@@ -303,7 +332,8 @@ void PopupStack::refresh(const std::list<Notification> &notifications) {
       auto popup = std::ranges::find(visible_, notice.id, &Popup::id);
       if (popup == visible_.end()) {
         try {
-          popup = visible_.emplace(visible_.end(), application_, notice.id, dismiss_, shown_, data_);
+          popup = visible_.emplace(visible_.end(), application_, notice.id, dismiss_, shown_,
+                                   interact_, data_);
         } catch (const std::bad_alloc &) {
           break;
         }

@@ -49,6 +49,30 @@ plainroot_notifications_send_v1(const plainroot_notification_v1 *notification,
 PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notifications_close_v1(uint32_t id);
 
+enum { PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1 = 64 };
+
+typedef struct plainroot_notification_history_watch plainroot_notification_history_watch;
+
+typedef struct {
+  uint32_t id;
+  const char *summary;
+  const char *body;
+} plainroot_notification_history_entry_v1;
+
+typedef void (*plainroot_notification_history_changed_fn)(
+    void *user_data, const plainroot_notification_history_entry_v1 *entries, size_t count);
+
+/* Delivers the newest-first session history asynchronously, including an
+ * empty snapshot when no compatible daemon is available. The callback runs
+ * on the creating thread's GLib main context. It borrows entries and strings
+ * until it returns. Watching does not start a notification daemon. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v1(
+    plainroot_notification_history_changed_fn changed, void *user_data);
+/* Call on the creating thread. No further callbacks are delivered. */
+PLAINROOT_NOTIFICATIONS_API void plainroot_notification_history_watch_destroy_v1(
+    plainroot_notification_history_watch *watch);
+
 #ifdef __cplusplus
 }
 #endif

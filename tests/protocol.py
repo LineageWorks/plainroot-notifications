@@ -9,6 +9,7 @@ import time
 
 BUS = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
+HISTORY = "org.plainroot.Notifications.History1"
 
 
 def call(method, *arguments, check=True):
@@ -26,6 +27,12 @@ def owns_name():
          "org.freedesktop.DBus.NameHasOwner", BUS], text=True,
     )
     return result.strip() == "(true,)"
+
+
+def history():
+    return subprocess.check_output(
+        ["gdbus", "call", "--session", "--dest", BUS, "--object-path", PATH,
+         "--method", "org.freedesktop.DBus.Properties.Get", HISTORY, "Entries"], text=True)
 
 
 def returned_id(reply):
@@ -68,6 +75,7 @@ def main():
             info = call("GetServerInformation")
             assert "PlainrootDE Notifications" in info.stdout and "'1.3'" in info.stdout
             assert call("GetCapabilities").stdout.strip() == "(@as [],)"
+            assert history().strip() == "(<@a(uss) []>,)"
             second = subprocess.run([daemon, "--headless"], capture_output=True, timeout=4)
             assert second.returncode == 1, second
             with launch_monitor() as monitor:
@@ -91,9 +99,22 @@ def main():
                     assert call("CloseNotification", str(notification), check=False).returncode != 0
 
                     expired = int(subprocess.check_output(
-                        [notifier, "--print-id", "--expire-time", "50", "Expires"], text=True))
+                        [notifier, "--print-id", "--expire-time", "50", "Expires", "Retained body"],
+                        text=True))
                     assert expired > notification
                     wait_for_output(monitor, f"NotificationClosed (uint32 {expired}, uint32 1)")
+                    assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
+                    next_expired = int(subprocess.check_output(
+                        [notifier, "--print-id", "--expire-time", "50", "Expires next"], text=True))
+                    wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 1)")
+                    assert history().strip() == (
+                        f"(<[(uint32 {next_expired}, 'Expires next', ''), "
+                        f"({expired}, 'Expires', 'Retained body')]>,)")
+                    transient = returned_id(call(
+                        "Notify", "--", "Fixture", "0", "", "Transient", "",
+                        "[]", "{'transient': <true>}", "50").stdout)
+                    wait_for_output(monitor, f"NotificationClosed (uint32 {transient}, uint32 1)")
+                    assert "Transient" not in history()
 
                     if ctl:
                         import json
