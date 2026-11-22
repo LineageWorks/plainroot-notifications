@@ -41,8 +41,9 @@ def main():
         return next((entry for entry in levels["2"]
                      if entry["namespace"] == "org.plainroot.Notifications"), None)
 
-    def frame():
-        return subprocess.check_output(["grim", "-o", output["name"], "-"])
+    def frame(geometry=None):
+        selection = ["-o", output["name"]] if geometry is None else ["-g", geometry]
+        return subprocess.check_output(["grim", *selection, "-"])
 
     with subprocess.Popen([locale, language, notifications / "po",
                            notifications / "plainroot-notificationsd"]) as daemon:
@@ -52,23 +53,37 @@ def main():
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
-                [ctl, "--json", "notify", "send", "--expire-time", "0", "PlainrootDE",
+                [ctl, "--json", "notify", "send", "--expire-time", "0",
+                 "--app-name", "Fixture", "First summary",
                  "A test message with a wrapped body. تجربة إشعار. בדיקת התראה."], text=True))["id"]
             original = wait_for(layer, "no notification layer appeared")
-            painted = wait_for(lambda: (current := frame()) != before and current,
-                               "notification layer did not paint")
+            wait_for(lambda: frame() != before, "notification layer did not paint")
             rtl = language in ("ar", "he")
             if rtl:
                 assert original["x"] < 32, original
             else:
                 assert original["x"] + original["w"] > width - 32, original
 
-            replacement = subprocess.check_output(
-                [notifications / "plainroot-notify", "--replace-id", str(notification), "--print-id",
-                 "--expire-time", "0", "Replacement", "بعض النصوص • הודעת בדיקה"], text=True)
-            assert int(replacement) == notification
-            wait_for(lambda: frame() != painted, "replacement did not repaint")
+            header_height = 68
+            header = f'{original["x"]},{original["y"]} {original["w"]}x{header_height}'
+            body = (f'{original["x"]},{original["y"] + header_height} '
+                    f'{original["w"]}x{original["h"] - header_height}')
+            first_header = frame(header)
+            first_body = frame(body)
+            replace = [notifications / "plainroot-notify", "--replace-id", str(notification),
+                       "--print-id", "--expire-time", "0", "--app-name", "Fixture",
+                       "Replacement summary"]
+            assert int(subprocess.check_output(replace, text=True)) == notification
+            wait_for(lambda: frame(header) != first_header,
+                     "the heading did not update when the summary changed")
+            empty_body = wait_for(lambda: (current := frame(body)) != first_body and current,
+                                  "replacing with a summary alone did not clear the body")
             assert layer()["address"] == original["address"], "replacement recreated the layer"
+
+            assert int(subprocess.check_output([*replace, "بعض النصوص • הודעת בדיקה"],
+                                               text=True)) == notification
+            wait_for(lambda: frame(body) != empty_body, "replacement did not restore the body")
+            assert layer()["address"] == original["address"], "restoring the body recreated the layer"
 
             x = original["x"] + (36 if rtl else original["w"] - 36)
             y = original["y"] + 30

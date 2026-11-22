@@ -73,8 +73,7 @@ bool Popup::build_content(const char *language) {
   auto *card = plainroot_ui_card_create_v1(context_, PLAINROOT_UI_CARD_FILLED, 0);
   auto *column = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, gap, 1);
   auto *header = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_HORIZONTAL, gap, 0);
-  application_label_ = plainroot_ui_label_create_v1(context_, "", 0,
-      PLAINROOT_UI_COLOR_ON_SURFACE_VARIANT_V3, 1);
+  summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 1);
   const std::string_view dismiss = tr("Dismiss notification");
   auto *close = plainroot_ui_icon_button_create_v1(context_, PLAINROOT_UI_ICON_CLOSE,
       dismiss.data(), dismiss.size(), 0, [](void *data, plainroot_ui_widget *) {
@@ -82,14 +81,10 @@ bool Popup::build_content(const char *language) {
         popup.dismiss_(popup.data_, popup.id_);
       }, this);
   scroll_ = plainroot_ui_vertical_scroll_area_create_v1(context_, 0, 72, 1);
-  auto *details = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, gap, 0);
-  summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 0);
   body_ = plainroot_ui_rich_text_create_v1(context_, 0, 0);
   if (!add(card, column) || !add(column, header) ||
-      !add(header, application_label_) || !add(header, close) || !add(column, scroll_) ||
-      !add(scroll_, details) || !add(details, summary_) || !add(details, body_) ||
-      plainroot_ui_label_set_typography_v1(application_label_, PLAINROOT_UI_LABEL_LABEL_MEDIUM) !=
-          PLAINROOT_UI_RESULT_OK ||
+      !add(header, summary_) || !add(header, close) || !add(column, scroll_) ||
+      !add(scroll_, body_) ||
       plainroot_ui_label_set_typography_v1(summary_, PLAINROOT_UI_LABEL_TITLE_MEDIUM) !=
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_context_set_root_v1(context_, card) != PLAINROOT_UI_RESULT_OK) {
@@ -144,16 +139,15 @@ bool Popup::create() {
 }
 
 bool Popup::set_content(const Notification &notice) {
-  const auto set_text = [](plainroot_ui_widget *widget, std::string_view value) {
-    return plainroot_ui_widget_set_text_v1(widget, value.data(), value.size()) ==
-        PLAINROOT_UI_RESULT_OK;
-  };
-  const std::string_view application = notice.application.empty()
-      ? tr("Notification") : std::string_view(notice.application);
+  const std::string_view summary = notice.summary.empty()
+      ? tr("Notification") : std::string_view(notice.summary);
+  const bool has_body = !notice.body.empty();
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
-  return set_text(application_label_, application) && set_text(summary_, notice.summary) &&
+  return plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_rich_text_clear_v1(body_) == PLAINROOT_UI_RESULT_OK &&
-      (notice.body.empty() || plainroot_ui_rich_text_append_v1(
+      (!has_body || plainroot_ui_rich_text_append_v1(
           body_, notice.body.data(), notice.body.size(), PLAINROOT_UI_COLOR_ON_SURFACE_V3,
           0, nullptr, 0, nullptr, nullptr) == PLAINROOT_UI_RESULT_OK);
 }

@@ -40,7 +40,8 @@ typedef struct {
 } plainroot_notification_v1;
 
 /* Sends a notification to the freedesktop service on the current session bus.
- * Optional strings may be null. All strings are borrowed UTF-8. */
+ * Supply a nonempty summary. Optional strings may be null.
+ * All strings are borrowed UTF-8. */
 PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notifications_send_v1(const plainroot_notification_v1 *notification,
                                uint32_t *id);

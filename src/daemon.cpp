@@ -286,7 +286,7 @@ class Daemon {
       if (is_new && daemon.next_id_ == std::numeric_limits<uint32_t>::max())
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
       const auto id = is_new ? ++daemon.next_id_ : replaces;
-      Notification notice{id, application, summary, body, urgency, timeout, false, std::nullopt};
+      Notification notice{id, summary, body, urgency, timeout, false, std::nullopt};
       if (daemon.application_ == nullptr) notice.start_timeout();
       if (is_new) daemon.notifications_.push_front(std::move(notice));
       else *entry = std::move(notice);

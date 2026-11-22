@@ -7,8 +7,9 @@ session-bus activation file start it. It acquires the standard service name
 only when the name is available. The daemon can also run with `--headless`
 for protocol tests, with expiration timed from receipt.
 
-The daemon displays plain summary and body text in a themed popup at the
-upper trailing edge of the first output. New notifications appear in the same
+The daemon uses the required summary as the heading of a themed popup at
+the upper trailing edge of the first output. An optional body appears below
+the heading. New notifications appear in the same
 surface. A replaced active notification retains its ID. Clicking the close
 icon dismisses it. A negative-one timeout uses the urgency-specific default,
 zero keeps it open, and critical notifications stay open for explicit

@@ -64,6 +64,7 @@ def main():
                     break
                 assert service.poll() is None
                 time.sleep(0.05)
+            assert subprocess.run([notifier, ""], capture_output=True).returncode == 2
             info = call("GetServerInformation")
             assert "PlainrootDE Notifications" in info.stdout and "'1.3'" in info.stdout
             assert call("GetCapabilities").stdout.strip() == "(@as [],)"
@@ -96,6 +97,9 @@ def main():
 
                     if ctl:
                         import json
+                        missing_summary = subprocess.run(
+                            [ctl[0], "notify", "send", ""], capture_output=True)
+                        assert missing_summary.returncode == 2, missing_summary
                         result = subprocess.check_output(
                             [ctl[0], "--json", "notify", "send", "--replace-id", str(direct),
                              "--expire-time", "0", "From ctl"], text=True)

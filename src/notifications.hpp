@@ -16,7 +16,6 @@ struct Notification {
   using Clock = std::chrono::steady_clock;
 
   uint32_t id = 0;
-  std::string application;
   std::string summary;
   std::string body;
   uint8_t urgency = 1;
@@ -47,7 +46,6 @@ class Popup {
   void *data_;
   plainroot_toolkit_window *window_ = nullptr;
   plainroot_ui_context *context_ = nullptr;
-  plainroot_ui_widget *application_label_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *scroll_ = nullptr;

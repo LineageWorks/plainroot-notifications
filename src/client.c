@@ -18,7 +18,8 @@ plainroot_notifications_result_v1 plainroot_notifications_send_v1(
     const plainroot_notification_v1 *notification, uint32_t *id) {
   if (id != NULL) *id = 0;
   if (notification == NULL || notification->struct_size < sizeof(*notification) ||
-      notification->summary == NULL || id == NULL || notification->expire_timeout_ms < -1 ||
+      notification->summary == NULL || notification->summary[0] == '\0' ||
+      id == NULL || notification->expire_timeout_ms < -1 ||
       (unsigned)notification->urgency > PLAINROOT_NOTIFICATION_CRITICAL)
     return PLAINROOT_NOTIFICATIONS_INVALID_ARGUMENT;
 

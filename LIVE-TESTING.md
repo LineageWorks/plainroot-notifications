@@ -83,9 +83,10 @@ live_notify_test de --tablet-size 1024x768
 live_notify_test ru --laptop
 ```
 
-The fixture checks that the popup paints at the upper trailing edge, that
-replacement retains both the notification ID and Wayland layer, and that
-clicking dismiss removes the layer. Look for the success line in
+The fixture checks that the popup paints at the upper trailing edge and
+uses the summary as its heading. It removes and restores the optional body
+while keeping the notification ID and Wayland layer, then clicks dismiss
+and checks that the layer closes. Look for the success line in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and
 Hebrew place the popup at the upper left. In compact and enlarged-text
