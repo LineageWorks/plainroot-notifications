@@ -4,12 +4,18 @@
 #include <plainroot/ui/content.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <string_view>
 
 namespace plainroot::notifications {
 namespace {
+
+constexpr uint32_t maximum_width = 360;
+constexpr uint32_t maximum_height = 184;
+constexpr int32_t edge_margin = 16;
+constexpr int32_t top_margin = 12;
 
 bool add(plainroot_ui_widget *parent, plainroot_ui_widget *child) {
   return plainroot_ui_widget_add_child_v1(parent, child) == PLAINROOT_UI_RESULT_OK;
@@ -71,8 +77,8 @@ bool Popup::build_content(const char *language) {
   float gap = 8;
   plainroot_ui_context_spacing_v2(context_, PLAINROOT_UI_SPACE_2, &gap);
   auto *card = plainroot_ui_card_create_v1(context_, PLAINROOT_UI_CARD_FILLED, 0);
-  auto *column = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, gap, 1);
-  auto *header = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_HORIZONTAL, gap, 0);
+  auto *column = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, 0, 1);
+  header_ = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_HORIZONTAL, gap, 0);
   summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 1);
   const std::string_view dismiss = tr("Dismiss notification");
   auto *close = plainroot_ui_icon_button_create_v1(context_, PLAINROOT_UI_ICON_CLOSE,
@@ -80,11 +86,17 @@ bool Popup::build_content(const char *language) {
         auto &popup = *static_cast<Popup *>(data);
         popup.dismiss_(popup.data_, popup.id_);
       }, this);
-  scroll_ = plainroot_ui_vertical_scroll_area_create_v1(context_, 0, 72, 1);
+  scroll_ = plainroot_ui_vertical_scroll_area_create_v1(context_, 0, 1, 1);
+  // The body and its spacing can wait inside a zero-height viewport while a
+  // summary-only surface is being resized to fit new content.
+  auto *body_layout = plainroot_ui_alignment_create_v1(
+      context_, PLAINROOT_UI_ALIGN_STRETCH, PLAINROOT_UI_ALIGN_START, 0);
+  auto *body_padding = plainroot_ui_padding_create_v1(context_, 0, gap, 0, 0, 0);
   body_ = plainroot_ui_rich_text_create_v1(context_, 0, 0);
-  if (!add(card, column) || !add(column, header) ||
-      !add(header, summary_) || !add(header, close) || !add(column, scroll_) ||
-      !add(scroll_, body_) ||
+  if (!add(card, column) || !add(column, header_) ||
+      !add(header_, summary_) || !add(header_, close) || !add(column, scroll_) ||
+      !add(scroll_, body_layout) || !add(body_layout, body_padding) ||
+      !add(body_padding, body_) ||
       plainroot_ui_label_set_typography_v1(summary_, PLAINROOT_UI_LABEL_TITLE_MEDIUM) !=
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_context_set_root_v1(context_, card) != PLAINROOT_UI_RESULT_OK) {
@@ -95,33 +107,44 @@ bool Popup::build_content(const char *language) {
   return true;
 }
 
-bool Popup::create() {
-  plainroot_toolkit_output_v1 output{};
-  output.struct_size = sizeof(output);
-  if (plainroot_toolkit_application_get_output_v1(application_, 0, &output) !=
-          PLAINROOT_TOOLKIT_RESULT_OK || output.width_logical < 160 || output.height_logical < 208)
-    return false;
+uint32_t Popup::measure_height(uint32_t limit, bool has_body) {
+  const plainroot_ui_rect_v1 area{sizeof(area), 0, 0,
+                                  static_cast<float>(width_), static_cast<float>(limit)};
+  if (plainroot_ui_context_layout_v1(context_, &area) != PLAINROOT_UI_RESULT_OK)
+    return 0;
 
-  const char *language = plainroot_i18n_language_tag_v1();
-  if (context_ == nullptr) {
-    if (!build_content(language)) return false;
-    plainroot_toolkit_application_follow_active_theme_v1(application_, context_, nullptr, 0);
+  plainroot_ui_rect_v1 header{sizeof(header), 0, 0, 0, 0};
+  if (plainroot_ui_widget_bounds_v1(header_, &header) != PLAINROOT_UI_RESULT_OK)
+    return 0;
+  auto bottom = header.y + header.height;
+  if (has_body) {
+    // Start alignment keeps the wrapped text at its natural height within
+    // the viewport, including when the viewport is larger than the text.
+    plainroot_ui_rect_v1 body{sizeof(body), 0, 0, 0, 0};
+    if (plainroot_ui_widget_bounds_v1(body_, &body) != PLAINROOT_UI_RESULT_OK)
+      return 0;
+    bottom = body.y + body.height;
   }
+  // The filled card uses symmetric vertical padding around its column.
+  return static_cast<uint32_t>(std::min(area.height, std::ceil(bottom + header.y)));
+}
+
+bool Popup::create(uint64_t output_id) {
   plainroot_toolkit_layer_window_options_v1 options{};
   options.struct_size = sizeof(options);
-  options.output_id = output.output_id;
+  options.output_id = output_id;
   options.namespace_name = "org.plainroot.Notifications";
   options.layer = PLAINROOT_TOOLKIT_LAYER_TOP;
-  const bool rtl = plainroot_i18n_get_layout_direction_for_tag_v1(language) ==
-      PLAINROOT_I18N_LAYOUT_DIRECTION_RTL;
+  const bool rtl = plainroot_i18n_get_layout_direction_for_tag_v1(
+      plainroot_i18n_language_tag_v1()) == PLAINROOT_I18N_LAYOUT_DIRECTION_RTL;
   options.anchors = PLAINROOT_TOOLKIT_LAYER_ANCHOR_TOP |
       (rtl ? PLAINROOT_TOOLKIT_LAYER_ANCHOR_LEFT : PLAINROOT_TOOLKIT_LAYER_ANCHOR_RIGHT);
-  options.width = std::min(360u, output.width_logical - 32);
-  options.height = 184;
+  options.width = width_;
+  options.height = height_;
   options.keyboard_interactivity = PLAINROOT_TOOLKIT_LAYER_KEYBOARD_NONE;
   options.ui_context = context_;
-  options.margins[0] = 12;
-  options.margins[rtl ? 3 : 1] = 16;
+  margins_ = {top_margin, rtl ? 0 : edge_margin, 0, rtl ? edge_margin : 0};
+  std::ranges::copy(margins_, options.margins);
   options.transparent = 1;
   if (plainroot_toolkit_window_create_layer_v1(application_, &options,
           [](void *data, plainroot_toolkit_window *) {
@@ -130,10 +153,12 @@ bool Popup::create() {
             return 1;
           }, this, &window_, nullptr, 0) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
+  requested_height_ = height_;
   return plainroot_toolkit_window_set_ready_callback_v1(window_,
       [](void *data, plainroot_toolkit_window *) {
         auto &popup = *static_cast<Popup *>(data);
         popup.ready_ = true;
+        (void)popup.resize();
         popup.shown_(popup.data_, popup.id_);
       }, this) == PLAINROOT_TOOLKIT_RESULT_OK;
 }
@@ -152,8 +177,34 @@ bool Popup::set_content(const Notification &notice) {
           0, nullptr, 0, nullptr, nullptr) == PLAINROOT_UI_RESULT_OK);
 }
 
+bool Popup::resize() {
+  if (height_ == requested_height_) return true;
+  if (plainroot_toolkit_layer_window_set_bounds_v1(window_, width_, height_, margins_.data()) !=
+      PLAINROOT_TOOLKIT_RESULT_OK)
+    return false;
+  requested_height_ = height_;
+  return true;
+}
+
 bool Popup::show(const Notification &notice) {
-  if ((window_ == nullptr && !create()) || !set_content(notice) ||
+  plainroot_toolkit_output_v1 output{};
+  output.struct_size = sizeof(output);
+  if (plainroot_toolkit_application_get_output_v1(application_, 0, &output) !=
+          PLAINROOT_TOOLKIT_RESULT_OK || output.width_logical < 160 ||
+      output.height_logical <= 2 * top_margin)
+    return false;
+
+  if (context_ == nullptr) {
+    if (!build_content(plainroot_i18n_language_tag_v1())) return false;
+    plainroot_toolkit_application_follow_active_theme_v1(application_, context_, nullptr, 0);
+  }
+  if (window_ == nullptr)
+    width_ = std::min(maximum_width, output.width_logical - 2 * edge_margin);
+
+  const auto limit = std::min(maximum_height, output.height_logical - 2 * top_margin);
+  height_ = set_content(notice) ? measure_height(limit, !notice.body.empty()) : 0;
+  if (height_ == 0 || (window_ == nullptr && !create(output.output_id)) ||
+      (ready_ && !resize()) ||
       plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK) {
     hide();
     return false;

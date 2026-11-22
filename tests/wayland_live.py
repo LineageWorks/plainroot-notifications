@@ -55,7 +55,8 @@ def main():
             notification = json.loads(subprocess.check_output(
                 [ctl, "--json", "notify", "send", "--expire-time", "0",
                  "--app-name", "Fixture", "First summary",
-                 "A test message with a wrapped body. تجربة إشعار. בדיקת התראה."], text=True))["id"]
+                 "A test message with a wrapped body. تجربة إشعار. בדיקת התראה. " * 20],
+                text=True))["id"]
             original = wait_for(layer, "no notification layer appeared")
             wait_for(lambda: frame() != before, "notification layer did not paint")
             rtl = language in ("ar", "he")
@@ -66,33 +67,42 @@ def main():
 
             header_height = 68
             header = f'{original["x"]},{original["y"]} {original["w"]}x{header_height}'
-            body = (f'{original["x"]},{original["y"] + header_height} '
-                    f'{original["w"]}x{original["h"] - header_height}')
             first_header = frame(header)
-            first_body = frame(body)
             replace = [notifications / "plainroot-notify", "--replace-id", str(notification),
                        "--print-id", "--expire-time", "0", "--app-name", "Fixture",
                        "Replacement summary"]
             assert int(subprocess.check_output(replace, text=True)) == notification
             wait_for(lambda: frame(header) != first_header,
                      "the heading did not update when the summary changed")
-            empty_body = wait_for(lambda: (current := frame(body)) != first_body and current,
-                                  "replacing with a summary alone did not clear the body")
-            assert layer()["address"] == original["address"], "replacement recreated the layer"
+            compact = wait_for(
+                lambda: (current := layer()) and header_height <= current["h"] <= 96 and current,
+                "the surface did not shrink to the header")
+            assert compact["address"] == original["address"], "replacement recreated the layer"
 
             assert int(subprocess.check_output([*replace, "بعض النصوص • הודעת בדיקה"],
                                                text=True)) == notification
-            wait_for(lambda: frame(body) != empty_body, "replacement did not restore the body")
-            assert layer()["address"] == original["address"], "restoring the body recreated the layer"
+            short = wait_for(
+                lambda: (current := layer()) and compact["h"] < current["h"] < original["h"] and current,
+                "the surface did not grow to fit a short body")
+            assert short["address"] == original["address"], "restoring the body recreated the layer"
 
-            x = original["x"] + (36 if rtl else original["w"] - 36)
-            y = original["y"] + 30
+            x = short["x"] + (36 if rtl else short["w"] - 36)
+            y = short["y"] + 30
             subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
             wait_for(lambda: not layer(), "dismiss button did not close the notification")
+
+            standalone = int(subprocess.check_output(
+                [notifications / "plainroot-notify", "--print-id", "--expire-time", "0",
+                 "Summary only"], text=True))
+            wait_for(lambda: (current := layer()) and current["h"] == compact["h"],
+                     "a fresh summary-only notification opened at the wrong height")
+            call("CloseNotification", str(standalone))
+            wait_for(lambda: not layer(), "client close did not remove the summary-only popup")
         finally:
             daemon.terminate()
     assert daemon.returncode == 0
-    print(f"{language} {width}×{height}: notifications displayed, replaced in place and dismissed.")
+    print(f"{language} {width}×{height}: popup heights {original['h']} → {compact['h']} → "
+          f"{short['h']}, same surface and dismissed.")
 
 
 if __name__ == "__main__":

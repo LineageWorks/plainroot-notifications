@@ -2,6 +2,7 @@
 
 #include <plainroot/toolkit/toolkit.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -36,7 +37,9 @@ class Popup {
   void hide();
 
  private:
-  bool create();
+  bool create(uint64_t output_id);
+  uint32_t measure_height(uint32_t limit, bool has_body);
+  bool resize();
   bool build_content(const char *language);
   bool set_content(const Notification &notification);
 
@@ -46,9 +49,14 @@ class Popup {
   void *data_;
   plainroot_toolkit_window *window_ = nullptr;
   plainroot_ui_context *context_ = nullptr;
+  plainroot_ui_widget *header_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *scroll_ = nullptr;
+  std::array<int32_t, 4> margins_{};
+  uint32_t width_ = 0;
+  uint32_t height_ = 0;
+  uint32_t requested_height_ = 0;
   uint32_t id_ = 0;
   bool ready_ = false;
 };

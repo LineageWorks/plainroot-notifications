@@ -9,11 +9,12 @@ for protocol tests, with expiration timed from receipt.
 
 The daemon uses the required summary as the heading of a themed popup at
 the upper trailing edge of the first output. An optional body appears below
-the heading. New notifications appear in the same
-surface. A replaced active notification retains its ID. Clicking the close
-icon dismisses it. A negative-one timeout uses the urgency-specific default,
-zero keeps it open, and critical notifications stay open for explicit
-dismissal. The active queue is limited to 64 entries. Once an older entry
+the heading. The popup grows with the body up to a scrollable height
+limit. New notifications appear in the same surface. Replacing an active
+notification preserves its ID. The close icon dismisses it. A negative-one
+timeout uses the urgency-specific default, zero keeps it open, and critical
+notifications stay open for explicit dismissal. The active queue is limited
+to 64 entries. Once an older entry
 becomes visible again, any timeout already started still applies.
 
 The daemon advertises body text. Clients can send hints or action descriptors

@@ -9,7 +9,7 @@ project(
 
 systemd_dep = dependency('libsystemd')
 glib_dep = dependency('glib-2.0', version: '>= 2.66')
-toolkit_dep = dependency('plainroot-toolkit')
+toolkit_dep = dependency('plainroot-toolkit', version: '>= 0.22.3')
 ui_dep = dependency('plainroot-ui')
 i18n_dep = dependency('plainroot-i18n')
 headers = include_directories('include')
