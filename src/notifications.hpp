@@ -5,13 +5,25 @@
 #include <chrono>
 #include <cstdint>
 #include <list>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace plainroot::notifications {
 
 inline constexpr const char *domain = "plainroot-notifications";
 const char *tr(const char *text);
+
+struct Icon {
+  uint32_t width;
+  uint32_t height;
+  std::vector<uint8_t> rgba;
+};
+
+std::shared_ptr<const Icon> load_icon(const char *source);
+std::shared_ptr<const Icon> copy_icon(uint32_t width, uint32_t height,
+    size_t stride, uint32_t channels, const uint8_t *rgba);
 
 struct Notification {
   using Clock = std::chrono::steady_clock;
@@ -19,6 +31,7 @@ struct Notification {
   uint32_t id = 0;
   std::string summary;
   std::string body;
+  std::shared_ptr<const Icon> icon;
   uint8_t urgency = 1;
   int32_t timeout_ms = -1;
   bool shown = false;
@@ -59,6 +72,7 @@ class Popup {
   bool resize();
   bool build_content(const char *language);
   bool set_content(const Notification &notification);
+  void update_icon();
 
   plainroot_toolkit_application *application_;
   Callback dismiss_;
@@ -68,6 +82,8 @@ class Popup {
   plainroot_toolkit_window *window_ = nullptr;
   plainroot_ui_context *context_ = nullptr;
   plainroot_ui_widget *header_ = nullptr;
+  plainroot_ui_widget *icon_slot_ = nullptr;
+  plainroot_ui_widget *icon_widget_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *scroll_ = nullptr;
@@ -75,6 +91,9 @@ class Popup {
   Bounds requested_bounds_;
   uint32_t height_limit_ = 0;
   const uint32_t id_;
+  std::shared_ptr<const Icon> icon_;
+  plainroot_render_image_id texture_ = 0;
+  bool icon_dirty_ = false;
   bool ready_ = false;
   bool content_changed_ = false;
 };

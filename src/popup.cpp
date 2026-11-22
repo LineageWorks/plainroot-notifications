@@ -22,6 +22,7 @@ constexpr uint32_t maximum_width = 360;
 constexpr uint32_t maximum_height = 184;
 constexpr int32_t edge_margin = 16;
 constexpr int32_t top_margin = 12;
+constexpr float notification_icon_size = 32;
 // Layer-shell positions the stack below the panel, while Toolkit reports the
 // full output height. Leave room for the status bar and the lower edge margin.
 constexpr int32_t bottom_clearance = 48;
@@ -83,6 +84,7 @@ Popup::~Popup() {
 void Popup::hide() {
   if (window_ != nullptr) plainroot_toolkit_window_destroy(window_);
   window_ = nullptr;
+  texture_ = 0;
   ready_ = false;
 }
 
@@ -111,6 +113,11 @@ bool Popup::build_content(const char *language) {
   auto *card = plainroot_ui_card_create_v1(context_, PLAINROOT_UI_CARD_FILLED, 0);
   auto *column = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, 0, 1);
   header_ = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_HORIZONTAL, gap, 0);
+  icon_slot_ = plainroot_ui_alignment_create_v1(
+      context_, PLAINROOT_UI_ALIGN_CENTER, PLAINROOT_UI_ALIGN_CENTER, 0);
+  icon_widget_ = plainroot_ui_image_create_v1(context_, 0, 1, 1,
+      notification_icon_size, notification_icon_size, PLAINROOT_UI_IMAGE_FIT_CONTAIN,
+      nullptr, 0, 0);
   summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 1);
   const std::string_view dismiss = tr("Dismiss notification");
   auto *close = plainroot_ui_icon_button_create_v1(context_, PLAINROOT_UI_ICON_CLOSE,
@@ -141,6 +148,7 @@ bool Popup::build_content(const char *language) {
     return PLAINROOT_UI_RESULT_OK;
   };
   if (!add(card, column) || !add(column, header_) ||
+      !add(header_, icon_slot_) || !add(icon_slot_, icon_widget_) ||
       !add(header_, summary_) || !add(header_, close) || !add(column, scroll_) ||
       !add(scroll_, body_layout) || !add(body_layout, body_padding) ||
       !add(body_padding, body_) ||
@@ -215,12 +223,17 @@ bool Popup::create(uint64_t output_id) {
       [](void *data, plainroot_toolkit_window *) {
         auto &popup = *static_cast<Popup *>(data);
         popup.ready_ = true;
+        popup.update_icon();
         (void)popup.resize();
         popup.shown_(popup.data_, popup.id_);
       }, this) == PLAINROOT_TOOLKIT_RESULT_OK;
 }
 
 bool Popup::set_content(const Notification &notice) {
+  if (icon_ != notice.icon) {
+    icon_ = notice.icon;
+    icon_dirty_ = true;
+  }
   uint32_t body_color = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
   std::array<plainroot_ui_style_rule_v2, 4> rules{};
   size_t rule_count = 0;
@@ -256,6 +269,7 @@ bool Popup::set_content(const Notification &notice) {
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
   return plainroot_ui_context_set_style_rules_v2(context_, rules.data(), rule_count) ==
           PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(icon_slot_, icon_ != nullptr) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK &&
@@ -263,6 +277,24 @@ bool Popup::set_content(const Notification &notice) {
       (!has_body || plainroot_ui_rich_text_append_v1(
           body_, notice.body.data(), notice.body.size(), body_color,
           0, nullptr, 0, nullptr, nullptr) == PLAINROOT_UI_RESULT_OK);
+}
+
+void Popup::update_icon() {
+  if (!icon_dirty_) return;
+  icon_dirty_ = false;
+  if (icon_ != nullptr) {
+    const plainroot_toolkit_image_data_v1 image{sizeof(image),
+        icon_->width, icon_->height, size_t(icon_->width) * 4,
+        icon_->rgba.data(), icon_->rgba.size()};
+    const auto result = texture_ == 0
+        ? plainroot_toolkit_window_create_image_v1(window_, &image, &texture_, nullptr, 0)
+        : plainroot_toolkit_window_update_image_v1(window_, texture_, &image, nullptr, 0);
+    if (result == PLAINROOT_TOOLKIT_RESULT_OK) {
+      plainroot_ui_image_set_resource_v1(icon_widget_, texture_, icon_->width, icon_->height);
+      return;
+    }
+  }
+  plainroot_ui_image_set_resource_v1(icon_widget_, 0, 1, 1);
 }
 
 bool Popup::resize() {
@@ -293,6 +325,7 @@ bool Popup::show(uint64_t output_id, int32_t top) {
   bounds_.top = top;
   if (window_ == nullptr && !create(output_id)) return false;
   if (ready_ && !resize()) return false;
+  if (ready_) update_icon();
   if (content_changed_ && plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
   if (content_changed_ && ready_) shown_(data_, id_);

@@ -36,7 +36,39 @@ namespace {
 constexpr size_t maximum_active = 64;
 constexpr size_t maximum_body_bytes = 16384;
 
-int read_hints(sd_bus_message *message, uint8_t &urgency, bool &transient) {
+struct RawIcon {
+  const uint8_t *pixels = nullptr;
+  int32_t width = 0, height = 0, stride = 0, channels = 0;
+};
+
+int read_raw_icon(sd_bus_message *message, RawIcon &icon) {
+  constexpr auto signature = "iiibiiay";
+  int status = sd_bus_message_enter_container(message, 'r', signature);
+  if (status <= 0) return status < 0 ? status : -EBADMSG;
+  int32_t width, height, stride, bits, channels;
+  int alpha;
+  status = sd_bus_message_read(message, "iiibii", &width, &height, &stride, &alpha, &bits, &channels);
+  if (status <= 0) return status < 0 ? status : -EBADMSG;
+  const void *pixels = nullptr;
+  size_t size = 0;
+  status = sd_bus_message_read_array(message, 'y', &pixels, &size);
+  if (status <= 0) return status < 0 ? status : -EBADMSG;
+  if (width > 0 && height > 0 && stride > 0 && bits == 8 &&
+      channels == (alpha ? 4 : 3) && int64_t(width) * channels <= stride &&
+      uint64_t(height - 1) * stride + uint64_t(width) * channels <= size)
+    icon = {static_cast<const uint8_t *>(pixels), width, height, stride, channels};
+  return sd_bus_message_exit_container(message);
+}
+
+struct Hints {
+  uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
+  bool transient = false;
+  const char *image_path = nullptr;
+  RawIcon image_data;
+  RawIcon legacy_icon_data;
+};
+
+int read_hints(sd_bus_message *message, Hints &hints) {
   int status = sd_bus_message_enter_container(message, 'a', "{sv}");
   if (status <= 0) return status < 0 ? status : -EBADMSG;
   while ((status = sd_bus_message_enter_container(message, 'e', "sv")) > 0) {
@@ -47,7 +79,7 @@ int read_hints(sd_bus_message *message, uint8_t &urgency, bool &transient) {
       return status < 0 ? status : -EBADMSG;
     if (std::strcmp(key, "urgency") == 0 && std::strcmp(contents, "y") == 0) {
       if ((status = sd_bus_message_enter_container(message, 'v', "y")) <= 0 ||
-          (status = sd_bus_message_read(message, "y", &urgency)) <= 0 ||
+          (status = sd_bus_message_read(message, "y", &hints.urgency)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
     } else if (std::strcmp(key, "transient") == 0 && std::strcmp(contents, "b") == 0) {
@@ -56,13 +88,38 @@ int read_hints(sd_bus_message *message, uint8_t &urgency, bool &transient) {
           (status = sd_bus_message_read(message, "b", &value)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
-      transient = value != 0;
+      hints.transient = value != 0;
+    } else if ((std::strcmp(key, "image-path") == 0 || std::strcmp(key, "image_path") == 0) &&
+               std::strcmp(contents, "s") == 0) {
+      if ((status = sd_bus_message_enter_container(message, 'v', "s")) <= 0 ||
+          (status = sd_bus_message_read(message, "s", &hints.image_path)) <= 0 ||
+          (status = sd_bus_message_exit_container(message)) < 0)
+        return status < 0 ? status : -EBADMSG;
+    } else if ((std::strcmp(key, "image-data") == 0 || std::strcmp(key, "image_data") == 0 ||
+                std::strcmp(key, "icon_data") == 0) &&
+               std::strcmp(contents, "(iiibiiay)") == 0) {
+      auto &icon = std::strcmp(key, "icon_data") == 0 ? hints.legacy_icon_data : hints.image_data;
+      if ((status = sd_bus_message_enter_container(message, 'v', contents)) <= 0 ||
+          (status = read_raw_icon(message, icon)) < 0 ||
+          (status = sd_bus_message_exit_container(message)) < 0)
+        return status < 0 ? status : -EBADMSG;
     } else if ((status = sd_bus_message_skip(message, "v")) < 0) {
       return status;
     }
     if ((status = sd_bus_message_exit_container(message)) < 0) return status;
   }
   return status < 0 ? status : sd_bus_message_exit_container(message);
+}
+
+std::shared_ptr<const Icon> notification_icon(const Hints &hints, const char *app_icon) {
+  const auto copy = [](const RawIcon &icon) {
+    return copy_icon(icon.width, icon.height, icon.stride, icon.channels, icon.pixels);
+  };
+  if (hints.image_data.pixels != nullptr) return copy(hints.image_data);
+  if (auto image = load_icon(hints.image_path)) return image;
+  if (auto image = load_icon(app_icon)) return image;
+  if (hints.legacy_icon_data.pixels != nullptr) return copy(hints.legacy_icon_data);
+  return {};
 }
 
 class Daemon {
@@ -189,7 +246,7 @@ class Daemon {
   void publish_history() {
     (void)sd_bus_emit_properties_changed(bus_, NOTIFICATIONS_PATH,
         NOTIFICATION_HISTORY_INTERFACE, NOTIFICATION_HISTORY_PROPERTY,
-        NOTIFICATION_HISTORY_PROPERTY_V2, nullptr);
+        NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_PROPERTY_V3, nullptr);
   }
 
   static int dismiss_history_entry(sd_bus_message *message, void *data, sd_bus_error *) {
@@ -207,15 +264,30 @@ class Daemon {
 
   static int get_history(sd_bus *, const char *, const char *, const char *property,
                          sd_bus_message *reply, void *data, sd_bus_error *) {
+    const bool include_icon = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V3) == 0;
     const bool include_urgency = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V2) == 0;
-    const auto *signature = include_urgency ? NOTIFICATION_HISTORY_ITEM_V2 : NOTIFICATION_HISTORY_ITEM;
+    const auto *signature = include_icon ? NOTIFICATION_HISTORY_ITEM_V3
+        : include_urgency ? NOTIFICATION_HISTORY_ITEM_V2 : NOTIFICATION_HISTORY_ITEM;
     int status = sd_bus_message_open_container(reply, 'a', signature);
     if (status < 0) return status;
     for (const auto &entry : static_cast<Daemon *>(data)->history_) {
-      status = include_urgency
-          ? sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(),
-                                  entry.body.c_str(), static_cast<int>(entry.urgency))
-          : sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(), entry.body.c_str());
+      if (include_icon) {
+        const auto &icon = entry.icon;
+        if ((status = sd_bus_message_open_container(reply, 'r', NOTIFICATION_HISTORY_FIELDS_V3)) < 0 ||
+            (status = sd_bus_message_append(reply, "ussyuu", entry.id, entry.summary.c_str(),
+                entry.body.c_str(), static_cast<int>(entry.urgency),
+                icon ? icon->width : 0U, icon ? icon->height : 0U)) < 0 ||
+            (status = sd_bus_message_append_array(reply, 'y',
+                icon ? icon->rgba.data() : nullptr, icon ? icon->rgba.size() : 0)) < 0)
+          return status;
+        status = sd_bus_message_close_container(reply);
+      } else if (include_urgency) {
+        status = sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(),
+                                       entry.body.c_str(), static_cast<int>(entry.urgency));
+      } else {
+        status = sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(),
+                                       entry.body.c_str());
+      }
       if (status < 0) return status;
     }
     return sd_bus_message_close_container(reply);
@@ -267,18 +339,18 @@ class Daemon {
     auto &daemon = *static_cast<Daemon *>(data);
     const char *application = nullptr, *icon = nullptr, *summary = nullptr, *body = nullptr;
     uint32_t replaces = 0;
-    uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
-    bool transient = false;
+    Hints hints;
     int32_t timeout = -1;
     int status = sd_bus_message_read(message, "susss", &application, &replaces, &icon, &summary, &body);
     if (status < 0 || (status = sd_bus_message_skip(message, "as")) < 0 ||
-        (status = read_hints(message, urgency, transient)) < 0 ||
+        (status = read_hints(message, hints)) < 0 ||
         (status = sd_bus_message_read(message, "i", &timeout)) < 0)
       return status;
     if (timeout < -1 || std::strlen(application) > 1024 ||
         std::strlen(summary) > 4096 || std::strlen(body) > maximum_body_bytes)
       return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, nullptr);
-    if (urgency > PLAINROOT_NOTIFICATION_CRITICAL) urgency = PLAINROOT_NOTIFICATION_NORMAL;
+    if (hints.urgency > PLAINROOT_NOTIFICATION_CRITICAL)
+      hints.urgency = PLAINROOT_NOTIFICATION_NORMAL;
 
     try {
       const auto entry = daemon.find(replaces);
@@ -289,8 +361,9 @@ class Daemon {
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
       const auto id = is_new ? ++daemon.next_id_ : replaces;
       Notification notice{.id = id, .summary = summary, .body = body,
-                          .urgency = urgency, .timeout_ms = timeout,
-                          .transient = transient, .deadline = std::nullopt};
+                          .icon = notification_icon(hints, icon),
+                          .urgency = hints.urgency, .timeout_ms = timeout,
+                          .transient = hints.transient, .deadline = std::nullopt};
       if (daemon.application_ == nullptr) notice.start_timeout();
       if (is_new) daemon.notifications_.push_front(std::move(notice));
       else {
@@ -336,7 +409,7 @@ const sd_bus_vtable Daemon::vtable_[]{
     SD_BUS_METHOD("GetCapabilities", "", "as", [](sd_bus_message *message, void *data, sd_bus_error *) {
       return static_cast<Daemon *>(data)->application_ == nullptr
           ? sd_bus_reply_method_return(message, "as", 0)
-          : sd_bus_reply_method_return(message, "as", 1, "body");
+          : sd_bus_reply_method_return(message, "as", 2, "body", "icon-static");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetServerInformation", "", "ssss", [](sd_bus_message *message, void *, sd_bus_error *) {
       return sd_bus_reply_method_return(message, "ssss", "PlainrootDE Notifications",
@@ -351,6 +424,8 @@ const sd_bus_vtable Daemon::history_vtable_[]{
     SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY, NOTIFICATION_HISTORY_SIGNATURE,
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_SIGNATURE_V2,
+        get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
+    SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V3, NOTIFICATION_HISTORY_SIGNATURE_V3,
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_METHOD(NOTIFICATION_HISTORY_DISMISS, "u", "", dismiss_history_entry,
         SD_BUS_VTABLE_UNPRIVILEGED),

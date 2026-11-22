@@ -1,13 +1,14 @@
 """Exercise notification popups in a private Plainroot debug session."""
 
 import json
+from math import prod
 import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 
-from protocol import call, owns_name
+from protocol import ICON_COLOR, call, owns_name, write_icon
 
 
 def hypr(command):
@@ -24,6 +25,13 @@ def wait_for(predicate, failure):
     raise AssertionError(failure)
 
 
+def count_pixels(geometry, color):
+    ppm = subprocess.check_output(["grim", "-s", "1", "-t", "ppm", "-g", geometry, "-"])
+    magic, size, depth, rgb = ppm.split(b"\n", 3)
+    assert magic == b"P6" and depth == b"255" and len(rgb) == 3 * prod(map(int, size.split())), ppm[:30]
+    return sum(rgb[i:i + 3] == color for i in range(0, len(rgb), 3))
+
+
 def main():
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     assert runtime and runtime == os.environ.get("PLAINROOT_DEBUG_SESSION_RUNTIME_DIR")
@@ -35,6 +43,11 @@ def main():
     pointer = build / "plainroot-editor/plainroot-editor-virtual-pointer"
     output = hypr("monitors")[0]
     width, height = output["width"], output["height"]
+    icon = Path(runtime) / "notification test.svg"
+    replacement_icon = Path(runtime) / "notification replacement.svg"
+    replacement_color = bytes((10, 172, 228))
+    write_icon(icon)
+    write_icon(replacement_icon, replacement_color)
 
     def layers():
         levels = hypr("layers")[output["name"]]["levels"]
@@ -80,12 +93,12 @@ def main():
                            notifications / "plainroot-notificationsd"]) as daemon:
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
-            assert call("GetCapabilities").stdout.strip() == "(['body'],)"
+            assert call("GetCapabilities").stdout.strip() == "(['body', 'icon-static'],)"
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
                 [ctl, "--json", "notify", "send", "--expire-time", "0",
-                 "--app-name", "Fixture", "First summary",
+                 "--app-name", "Fixture", "--icon", str(icon), "First summary",
                  "A test message with a wrapped body. تجربة إشعار. בדיקת התראה. " * 20],
                 text=True))["id"]
             original = wait_for(layer, "no notification layer appeared")
@@ -98,10 +111,19 @@ def main():
 
             header_height = 68
             header = f'{original["x"]},{original["y"]} {original["w"]}x{header_height}'
+            start_x = original["x"] + (original["w"] - 68 if rtl else 0)
+            leading = f'{start_x},{original["y"]} 68x{header_height}'
+            wait_for(lambda: count_pixels(leading, ICON_COLOR) > 100,
+                     "the supplied icon did not render at the leading edge")
             first_header = frame(header)
             replace = [notifications / "plainroot-notify", "--replace-id", str(notification),
                        "--print-id", "--expire-time", "0", "--app-name", "Fixture"]
             summary = "Replacement summary"
+            assert int(subprocess.check_output(
+                [*replace, "--icon", replacement_icon.as_uri(), summary], text=True)) == notification
+            wait_for(lambda: count_pixels(leading, replacement_color) > 100,
+                     "replacing the notification did not replace its icon")
+            assert layer()["address"] == original["address"]
             assert int(subprocess.check_output([*replace, summary], text=True)) == notification
             wait_for(lambda: frame(header) != first_header,
                      "the heading did not update when the summary changed")
@@ -109,6 +131,8 @@ def main():
                 lambda: (current := layer()) and header_height <= current["h"] <= 96 and current,
                 "the surface did not shrink to the header")
             assert compact["address"] == original["address"], "replacement recreated the layer"
+            wait_for(lambda: count_pixels(leading, replacement_color) == 0,
+                     "an icon-free replacement kept the old icon")
 
             body = "بعض النصوص • הודעת בדיקה"
             assert int(subprocess.check_output([*replace, summary, body], text=True)) == notification

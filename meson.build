@@ -1,6 +1,6 @@
 project(
   'plainroot-notifications', 'c', 'cpp',
-  version: '0.3.0',
+  version: '0.4.0',
   license: 'GPL-3.0-or-later',
   license_files: ['LICENSE'],
   meson_version: '>= 1.3.0',
@@ -12,6 +12,7 @@ glib_dep = dependency('glib-2.0', version: '>= 2.66')
 toolkit_dep = dependency('plainroot-toolkit', version: '>= 0.22.11')
 ui_dep = dependency('plainroot-ui')
 i18n_dep = dependency('plainroot-i18n')
+image_dep = dependency('plainroot-image')
 headers = include_directories('include')
 
 client = shared_library(
@@ -31,9 +32,9 @@ import('pkgconfig').generate(client,
 )
 
 daemon = executable(
-  'plainroot-notificationsd', ['src/bus_watch.c', 'src/daemon.cpp', 'src/popup.cpp'],
+  'plainroot-notificationsd', ['src/bus_watch.c', 'src/daemon.cpp', 'src/icon.cpp', 'src/popup.cpp'],
   include_directories: headers,
-  dependencies: [systemd_dep, glib_dep, toolkit_dep, ui_dep, i18n_dep],
+  dependencies: [systemd_dep, glib_dep, toolkit_dep, ui_dep, i18n_dep, image_dep],
   cpp_args: ['-DPLAINROOT_NOTIFICATIONS_VERSION="@0@"'.format(meson.project_version())],
   install: true,
 )

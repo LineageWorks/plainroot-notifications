@@ -19,8 +19,9 @@ dbus-run-session -- python3 -B plainroot-notifications/tests/protocol.py \
 ```
 
 The protocol fixture checks server information, unique nonzero IDs,
-replacement, expiration, explicit close, ignored unknown hints, and a
-second daemon's attempt to acquire the same name.
+replacement, expiration, explicit close, ignored unknown hints, named and
+local image sources, raw image hints, and a second daemon's attempt to
+acquire the same name.
 
 Run the actual Just recipes as a separate smoke check. This covers argument
 forwarding through the recipes and localization wrapper.
@@ -88,6 +89,8 @@ uses the summary as its heading. It compares the native surface heights for
 a long body, a summary alone, and a short body while keeping the same
 notification ID and Wayland layer. It then fills the stack to verify
 newest-first order, overflow hiding and restoration, and per-card dismissal.
+It checks the leading icon in LTR and RTL, and verifies replacement and removal
+of the icon on the same surface.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and
@@ -97,7 +100,8 @@ cases, the dismiss button should stay reachable.
 Run the panel history fixture in the same private debug session setup. It
 starts the panel before the notification daemon and verifies live insertion,
 newest-first order, and exclusion of clicked or dismissed popups. It checks
-the low-urgency row colors, pointer and keyboard dismissal, and badge updates.
+retained icons, low-urgency row colors, pointer and keyboard dismissal, and
+badge updates.
 
 ```sh
 PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \

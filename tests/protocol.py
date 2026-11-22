@@ -1,15 +1,70 @@
 """Exercise the public API on a private session bus."""
 
 import os
+from pathlib import Path
 import re
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 
 BUS = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
 HISTORY = "org.plainroot.Notifications.History1"
+ICON_COLOR = bytes((246, 12, 164))
+
+
+def write_icon(path, color=ICON_COLOR):
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="16" viewBox="0 0 24 16">'
+        f'<rect width="24" height="16" fill="#{color.hex()}"/></svg>', encoding="utf-8")
+
+
+def check_icons(monitor, notifier, theme):
+    (theme / "24x24/apps").mkdir(parents=True)
+    (theme / "index.theme").write_text(
+        "[Icon Theme]\nName=Fixture\nDirectories=24x24/apps\n"
+        "[24x24/apps]\nSize=24\nType=Fixed\n", encoding="utf-8")
+    icon = theme / "24x24/apps/test notification.svg"
+    write_icon(icon)
+    for name, send in (
+        ("themed", lambda name: subprocess.check_output(
+            [notifier, "--print-id", "--expire-time", "50", "--icon", "test notification", name],
+            text=True)),
+        ("file-URI", lambda name: call(
+            "Notify", "--", "Fixture", "0", "", name, "", "[]",
+            "{'image-path': <'" + icon.as_uri() + "'>}", "50").stdout),
+    ):
+        reply = send(name)
+        id = returned_id(reply) if reply.startswith("(") else int(reply)
+        wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
+        snapshot = history("Entries3")
+        assert re.search(fr"'{name}', '', (byte )?0x01, uint32 64, uint32 64, \[[^]]*0xf6, 0x0c, 0xa4, 0xff",
+                         snapshot), snapshot[:500]
+        dismiss_history(id)
+
+    # Two RGB rows with one padding byte between them. The data takes priority
+    # over a file URI and the app icon, and missing alpha becomes opaque.
+    id = returned_id(call(
+        "Notify", "--", "Fixture", "0", str(icon), "RGB icon", "", "[]",
+        "{'image-path': <'" + icon.as_uri() + "'>, "
+        "'image-data': <(1, 2, 4, false, 8, 3, [byte 1, 2, 3, 99, 4, 5, 6])>}",
+        "50").stdout)
+    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
+    snapshot = history("Entries3")
+    assert re.search(r"'RGB icon', '', (byte )?0x01, uint32 1, uint32 2, \[(byte )?0x01, "
+                     r"0x02, 0x03, 0xff, 0x04, 0x05, 0x06, 0xff\]", snapshot), snapshot
+    dismiss_history(id)
+
+    id = returned_id(call(
+        "Notify", "--", "Fixture", "0", "nonexistent-fixture-icon", "Malformed icon", "", "[]",
+        "{'image-data': <(900, 2, 4, false, 8, 3, [byte 1, 2, 3])>}", "50").stdout)
+    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
+    snapshot = history("Entries3")
+    assert re.search(r"'Malformed icon', '', (byte )?0x01, uint32 0, uint32 0, (@ay )?\[\]",
+                     snapshot), snapshot
+    dismiss_history(id)
 
 
 def call(method, *arguments, check=True):
@@ -69,7 +124,9 @@ def wait_for_output(monitor, fragment):
 
 def main():
     daemon, notifier, *ctl = sys.argv[1:]
-    with subprocess.Popen([daemon, "--headless"]) as service:
+    with (tempfile.TemporaryDirectory() as data_home,
+          subprocess.Popen([daemon, "--headless"],
+                           env=dict(os.environ, XDG_DATA_HOME=data_home)) as service):
         try:
             for i in range(80):
                 if owns_name():
@@ -129,6 +186,7 @@ def main():
                         "[]", "{'transient': <true>}", "50").stdout)
                     wait_for_output(monitor, f"NotificationClosed (uint32 {transient}, uint32 1)")
                     assert "Transient" not in history()
+                    check_icons(monitor, notifier, Path(data_home) / "icons/hicolor")
 
                     if ctl:
                         import json

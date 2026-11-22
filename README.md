@@ -28,13 +28,17 @@ notifications stay out of this list. The daemon keeps this history in memory
 for its lifetime and exposes it, including urgency and per-entry dismissal,
 through the typed notification client.
 
-The daemon advertises body text and handles the standard `urgency` and
-`transient` hints. Images, actions, and sounds are future work.
+Popups and missed notifications show the supplied icon when it can be
+resolved. Use a local file URI, an absolute file path, or a PNG or SVG icon
+name from Adwaita, hicolor, or the XDG icon directories. The daemon also
+accepts static images through the freedesktop `image-data` and `image-path`
+hints. Actions and sounds are future work.
 
 ## Send and close notifications
 
 ```sh
 plainroot-notify 'Backup complete' 'Your files are up to date.'
+plainroot-notify --icon dialog-information 'Backup complete'
 id=$(plainroot-notify --print-id --expire-time 0 'Backup in progress')
 plainroot-notify --replace-id "$id" --expire-time 5000 'Backup finished'
 plainroot-notify --close "$id"

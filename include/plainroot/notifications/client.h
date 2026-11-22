@@ -83,6 +83,29 @@ plainroot_notification_history_watch_create_v1(
 PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
 plainroot_notification_history_watch_create_v2(
     plainroot_notification_history_changed_v2_fn changed, void *user_data);
+
+#define PLAINROOT_NOTIFICATION_ICON_MAX_EXTENT_V1 64U
+
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  /* Packed, straight-alpha RGBA8. NULL when no icon is available. */
+  const uint8_t *rgba;
+} plainroot_notification_icon_v1;
+
+typedef struct {
+  plainroot_notification_history_entry_v2 base;
+  plainroot_notification_icon_v1 icon;
+} plainroot_notification_history_entry_v3;
+
+typedef void (*plainroot_notification_history_changed_v3_fn)(
+    void *user_data, const plainroot_notification_history_entry_v3 *entries, size_t count);
+
+/* V3 also borrows the icon pixels until the callback returns. Older V2
+ * daemons continue to provide entries with empty icons. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v3(
+    plainroot_notification_history_changed_v3_fn changed, void *user_data);
 /* Queue a dismissal on the creating thread for an ID from this watch's latest
  * snapshot. The daemon publishes the resulting list normally. This is a
  * no-op if the entry has already been removed. */

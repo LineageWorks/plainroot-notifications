@@ -5,8 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from protocol import call, history, owns_name
-from wayland_live import hypr, wait_for
+from protocol import ICON_COLOR, call, history, owns_name, write_icon
+from wayland_live import count_pixels, hypr, wait_for
 
 
 def main():
@@ -21,6 +21,8 @@ def main():
     monitor = hypr("monitors")[0]
     width, height = monitor["width"], monitor["height"]
     rtl = language in ("ar", "he")
+    icon = Path(runtime) / "missed notification.svg"
+    write_icon(icon)
 
     def layer(namespace):
         return next((entry for entry in hypr("layers")[monitor["name"]]["levels"]["2"]
@@ -29,10 +31,12 @@ def main():
     def popup():
         return layer("org.plainroot.Notifications")
 
-    def menu_view():
+    def menu_geometry():
         left = 0 if rtl else max(0, width - 368)
-        return subprocess.check_output(["grim", "-g",
-            f"{left},240 {min(width, 368)}x{min(height, 540) - 240}", "-"])
+        return f"{left},240 {min(width, 368)}x{min(height, 540) - 240}"
+
+    def menu_view():
+        return subprocess.check_output(["grim", "-g", menu_geometry(), "-"])
 
     def badge_view():
         left = 0 if rtl else width - 24
@@ -47,12 +51,13 @@ def main():
     def click(x, y):
         subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
 
-    def send(timeout, summary, *body, urgency="normal"):
+    def send(timeout, summary, *body, urgency="normal", app_icon=""):
         return int(subprocess.check_output([notifications / "plainroot-notify", "--print-id",
-            "--expire-time", str(timeout), "--urgency", urgency, summary, *body], text=True))
+            "--expire-time", str(timeout), "--urgency", urgency, "--icon", app_icon,
+            summary, *body], text=True))
 
-    def expire(summary, *body, urgency="normal"):
-        send(800, summary, *body, urgency=urgency)
+    def expire(summary, *body, urgency="normal", app_icon=""):
+        send(800, summary, *body, urgency=urgency, app_icon=app_icon)
         wait_for(popup, f"{summary} did not appear")
         wait_for(lambda: not popup(), f"{summary} did not expire")
 
@@ -75,13 +80,16 @@ def main():
                                    notifications / "plainroot-notificationsd"]) as daemon:
                 try:
                     wait_for(owns_name, "daemon did not start")
-                    expire("Missed notification", "A wrapped message. إشعار התראה " * 8)
+                    expire("Missed notification", "A wrapped message. إشعار התראה " * 8,
+                           app_icon=icon.as_uri())
                     assert "Missed notification" in history()
                     first = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                      "open notification tab did not receive the first entry")
                     badge_one = wait_for(lambda: (current := badge_view()) != badge_empty and current,
                                          "the first notification did not show the count badge")
                     normal_row_color = row_color()
+                    wait_for(lambda: count_pixels(menu_geometry(), ICON_COLOR) > 100,
+                             "the expired notification lost its icon in the open panel")
 
                     click(width // 2, height - 4)
                     wait_for(lambda: menu_view() == desktop, "the panel menu did not close")
@@ -109,6 +117,8 @@ def main():
                              "the count badge did not update after a second notification")
                     wait_for(lambda: (current := row_color()) != normal_row_color and current[2] > current[0],
                              "the low-urgency row did not take the theme's Info color")
+                    wait_for(lambda: count_pixels(menu_geometry(), ICON_COLOR) > 100,
+                             "reopening the panel did not restore the notification icon")
 
                     click(52 if rtl else width - 52, 308)
                     wait_for(lambda: "Latest missed notification" not in history(),
@@ -132,7 +142,7 @@ def main():
             assert daemon.returncode == 0 and panel.poll() is None
         finally:
             panel.terminate()
-    print(f"{language} {width}×{height}: Info styling, row dismissal, focus and badge updates passed.")
+    print(f"{language} {width}×{height}: icons, Info styling, row dismissal, focus and badge updates passed.")
 
 
 if __name__ == "__main__":
