@@ -34,6 +34,10 @@ def main():
         return subprocess.check_output(["grim", "-g",
             f"{left},240 {min(width, 368)}x{min(height, 540) - 240}", "-"])
 
+    def badge_view():
+        left = 0 if rtl else width - 24
+        return subprocess.check_output(["grim", "-g", f"{left},0 24x20", "-"])
+
     def click(x, y):
         subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
 
@@ -59,6 +63,7 @@ def main():
             toggle_menu()
             empty = wait_for(lambda: (current := menu_view()) != desktop and current,
                              "empty notification tab did not appear")
+            badge_empty = badge_view()
 
             with subprocess.Popen([locale, language, notifications / "po",
                                    notifications / "plainroot-notificationsd"]) as daemon:
@@ -68,6 +73,8 @@ def main():
                     assert "Missed notification" in history()
                     first = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                      "open notification tab did not receive the first entry")
+                    badge_one = wait_for(lambda: (current := badge_view()) != badge_empty and current,
+                                         "the first notification did not show the count badge")
 
                     click(width // 2, height - 4)
                     wait_for(lambda: menu_view() == desktop, "the panel menu did not close")
@@ -91,13 +98,16 @@ def main():
                     toggle_menu()
                     wait_for(lambda: menu_view() not in (desktop, empty, first),
                              "reopened tab did not show the latest missed notification")
+                    wait_for(lambda: badge_view() not in (badge_empty, badge_one),
+                             "the count badge did not update after a second notification")
                 finally:
                     daemon.terminate()
             wait_for(lambda: menu_view() == empty, "panel did not clear history after daemon exit")
+            wait_for(lambda: badge_view() == badge_empty, "the badge stayed visible with empty history")
             assert daemon.returncode == 0 and panel.poll() is None
         finally:
             panel.terminate()
-    print(f"{language} {width}×{height}: panel history updates live and excludes interacted popups.")
+    print(f"{language} {width}×{height}: panel history and the count badge update live.")
 
 
 if __name__ == "__main__":
