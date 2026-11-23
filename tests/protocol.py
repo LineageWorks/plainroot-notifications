@@ -60,6 +60,21 @@ def check_icons(notifier, theme):
                      r"0x02, 0x03, 0xff, 0x04, 0x05, 0x06, 0xff\]", snapshot), snapshot
     dismiss_history(id)
 
+    black = "(1, 1, 3, false, 8, 3, [byte 0, 0, 0])"
+    cyan = "(1, 1, 3, false, 8, 3, [byte 2, 4, 6])"
+    for hints, app_icon, rgba in (
+        (f"'image-data': <{cyan}>, 'image_data': <{black}>", "", "0x02, 0x04, 0x06, 0xff"),
+        (f"'image_data': <{cyan}>", "", "0x02, 0x04, 0x06, 0xff"),
+        (f"'icon_data': <{cyan}>", "", "0x02, 0x04, 0x06, 0xff"),
+        (f"'icon_data': <{black}>", icon.as_uri(), "0xf6, 0x0c, 0xa4, 0xff"),
+        (f"'image_path': <'{icon.as_uri()}'>", "", "0xf6, 0x0c, 0xa4, 0xff"),
+    ):
+        id = returned_id(call(
+            "Notify", "--", "Fixture", "0", app_icon, "Legacy icon", "", "[]",
+            "{" + hints + "}", "50").stdout)
+        assert rgba in wait_for_history(id, "Entries3"), hints
+        dismiss_history(id)
+
     id = int(subprocess.check_output(
         [notifier, "--print-id", "--expire-time", "50", "--desktop-entry",
          "org.plainroot.Fixture", "Notifier fallback"], text=True))

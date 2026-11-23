@@ -1,0 +1,68 @@
+"""Check installed D-Bus activation in a private Wayland session."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from protocol import call, owns_name
+from wayland_live import hypr, wait_for
+
+
+def check_install(prefix):
+    notifier = prefix / "bin/plainroot-notify"
+
+    def popup():
+        return next((entry for output in hypr("layers").values() for entry in output["levels"]["2"]
+                     if entry["namespace"] == "org.plainroot.Notifications"), None)
+
+    assert not owns_name(), "the daemon started before a notification requested activation"
+    id = int(subprocess.check_output(
+        ["notify-send", "--print-id", "--expire-time", "0", "D-Bus activation fixture"], text=True))
+    assert id > 0 and owns_name()
+    info = call("GetServerInformation").stdout
+    assert "PlainrootDE Notifications" in info and "'1.3'" in info, info
+    original = wait_for(popup, "the activated daemon did not display the first notification")
+    updated = int(subprocess.check_output(
+        [notifier, "--print-id", "--expire-time", "0", "--replace-id", str(id),
+         "Replacement fixture", "Replaced through the installed client."], text=True))
+    assert updated == id
+    wait_for(lambda: (current := popup()) and current["h"] > original["h"],
+             "the installed daemon did not render the replacement")
+    assert popup()["address"] == original["address"], "replacement recreated the popup"
+    subprocess.run([notifier, "--close", str(id)], check=True)
+    wait_for(lambda: not popup(), "the installed client did not close the popup")
+    print("Installed D-Bus activation, client interoperability, and replacement verified.")
+
+
+def main():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    assert runtime and runtime == os.environ.get("PLAINROOT_DEBUG_SESSION_RUNTIME_DIR")
+    build = Path(sys.argv[1]).resolve()
+    with tempfile.TemporaryDirectory(prefix="plainroot-notifications-install.") as workspace:
+        scratch = Path(workspace)
+        subprocess.run(["meson", "install", "-C", build / "plainroot-notifications", "--no-rebuild",
+                        "--destdir", scratch], check=True, stdout=subprocess.DEVNULL)
+        prefix = scratch / "usr"
+        service = prefix / "share/dbus-1/services/org.freedesktop.Notifications.service"
+        assert service.is_file()
+        assert (prefix / "share/systemd/user/plainroot-notificationsd.service").is_file()
+        descriptor = service.read_text(encoding="utf-8")
+        install_path = '/usr/bin/plainroot-notificationsd'
+        assert f'Exec="{install_path}"' in descriptor, descriptor
+        service.write_text(descriptor.replace(f'Exec="{install_path}"',
+            f'Exec="{prefix / "bin/plainroot-notificationsd"}"'), encoding="utf-8")
+        lib_dir = next(prefix.rglob("libplainroot-notifications.so.0")).parent
+        env = dict(os.environ, XDG_DATA_HOME=str(scratch / "data"),
+                   XDG_DATA_DIRS=str(prefix / "share"), XDG_STATE_HOME=str(scratch / "state"),
+                   LD_LIBRARY_PATH=":".join(map(str, (lib_dir, *sorted(build.glob("plainroot-*"))))))
+        subprocess.run(["dbus-run-session", "--", sys.executable, "-B", __file__,
+                        "--installed", prefix], env=env, check=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--installed":
+        check_install(Path(sys.argv[2]))
+    else:
+        main()

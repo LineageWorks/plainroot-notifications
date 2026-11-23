@@ -87,12 +87,14 @@ struct Hints {
   bool resident = false;
   bool suppress_sound = false;
   const char *image_path = nullptr;
+  const char *legacy_image_path = nullptr;
   const char *desktop_entry = "";
   const char *category = "";
   const char *sound_file = "";
   const char *sound_name = "";
   std::optional<int32_t> x, y;
   RawIcon image_data;
+  RawIcon legacy_image_data;
   RawIcon legacy_icon_data;
 };
 
@@ -139,6 +141,8 @@ int read_hints(sd_bus_message *message, Hints &hints) {
         if (std::strlen(value) <= 4096) hints.sound_file = value;
       } else if (std::strcmp(key, "sound-name") == 0) {
         if (std::strlen(value) <= 256) hints.sound_name = value;
+      } else if (std::strcmp(key, "image_path") == 0) {
+        hints.legacy_image_path = value;
       } else {
         hints.image_path = value;
       }
@@ -153,7 +157,8 @@ int read_hints(sd_bus_message *message, Hints &hints) {
     } else if ((std::strcmp(key, "image-data") == 0 || std::strcmp(key, "image_data") == 0 ||
                 std::strcmp(key, "icon_data") == 0) &&
                std::strcmp(contents, "(iiibiiay)") == 0) {
-      auto &icon = std::strcmp(key, "icon_data") == 0 ? hints.legacy_icon_data : hints.image_data;
+      auto &icon = std::strcmp(key, "icon_data") == 0 ? hints.legacy_icon_data
+          : std::strcmp(key, "image_data") == 0 ? hints.legacy_image_data : hints.image_data;
       if ((status = sd_bus_message_enter_container(message, 'v', contents)) <= 0 ||
           (status = read_raw_icon(message, icon)) < 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
@@ -171,7 +176,9 @@ std::shared_ptr<const Icon> notification_icon(const Hints &hints, const char *ap
     return copy_icon(icon.width, icon.height, icon.stride, icon.channels, icon.pixels);
   };
   if (hints.image_data.pixels != nullptr) return copy(hints.image_data);
+  if (hints.legacy_image_data.pixels != nullptr) return copy(hints.legacy_image_data);
   if (auto image = load_icon(hints.image_path)) return image;
+  if (auto image = load_icon(hints.legacy_image_path)) return image;
   if (auto image = load_icon(app_icon)) return image;
   if (hints.legacy_icon_data.pixels != nullptr) return copy(hints.legacy_icon_data);
   return load_desktop_entry_icon(hints.desktop_entry);

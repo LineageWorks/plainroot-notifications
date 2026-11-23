@@ -123,6 +123,17 @@ PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
 
 ## 3. Verify staged activation and the notification lifecycle
 
+The automated install fixture installs the notification package into a
+temporary prefix. It checks the service descriptors and has `notify-send`
+activate the installed daemon from a private D-Bus session. The installed
+Plainroot client then replaces and closes the same popup.
+
+```sh
+PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
+  PLAINROOT_DEBUG_EXIT_SESSION_ON_APP_EXIT=1 just debug-session --laptop -- \
+  python3 -B plainroot-notifications/tests/activation_live.py build
+```
+
 Run `just stage` to refresh the staged files and open a clean Wayland
 session shell.
 

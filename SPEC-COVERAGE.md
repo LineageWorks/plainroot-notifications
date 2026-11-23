@@ -31,11 +31,17 @@ protocol test fixtures.
 5. **Sound (delivered).** Integrate notification playback for `sound-file` and
    `sound-name`, with `suppress-sound` taking precedence. Verify themed sound
    lookup and playback lifecycle before advertising `sound`.
-6. **Icon frames and interoperability.** Audit icon and image precedence and
-   the legacy multi-frame encoding against clients. Preserve `icon-static`
-   until verified animation can advertise `icon-multi`, which is mutually
-   exclusive with it. Exercise installed D-Bus activation and replacement
-   from the CLI and independent freedesktop clients.
+6. **Static icons and interoperability (delivered).** Verify icon priority and the
+   deprecated `image_data`, `image_path`, and `icon_data` hints. Exercise
+   installed D-Bus activation and replacement with both Plainroot and
+   independent clients.
+
+Plainroot advertises `icon-static`. The 1.3 raw image hint carries one image. The
+spec makes `icon-static` and `icon-multi` mutually exclusive. The image
+array described by the older 0.7 protocol belonged to that revision's
+different `Notify` signature.
+[Current icon formats](https://specifications.freedesktop.org/notification/latest/icons-and-images.html)
+[0.7 protocol](https://galago-project.org/specs/notification/0.7/x395.html)
 
 Check each phase with the [protocol and Wayland test plans](LIVE-TESTING.md).
 The [capability table](https://specifications.freedesktop.org/notification/latest/protocol.html)
