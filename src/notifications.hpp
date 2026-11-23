@@ -1,7 +1,9 @@
 #pragma once
 
 #include <plainroot/toolkit/toolkit.h>
+#include <plainroot/notifications/ui.h>
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <list>
@@ -73,6 +75,8 @@ class Popup {
   bool resize();
   bool build_content(const char *language);
   bool set_content(const Notification &notification, bool &has_body);
+  bool render_body();
+  void update_keyboard();
   void update_icon();
 
   plainroot_toolkit_application *application_;
@@ -94,9 +98,15 @@ class Popup {
   uint32_t height_limit_ = 0;
   const uint32_t id_;
   std::shared_ptr<const Icon> icon_;
+  std::unique_ptr<plainroot_notification_body, decltype(&plainroot_notification_body_destroy)>
+      body_model_{nullptr, plainroot_notification_body_destroy};
+  std::array<plainroot_render_image_id, PLAINROOT_NOTIFICATION_BODY_IMAGE_LIMIT_V1> body_textures_{};
+  uint32_t body_color_ = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
   plainroot_render_image_id texture_ = 0;
   bool icon_dirty_ = false;
   bool ready_ = false;
+  bool keyboard_enabled_ = false;
+  bool keyboard_armed_ = false;
   bool content_changed_ = false;
 };
 

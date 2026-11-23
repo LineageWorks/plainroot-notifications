@@ -10,6 +10,25 @@ import time
 
 from protocol import ICON_COLOR, call, owns_name, write_icon
 
+BODY_IMAGE_COLOR = bytes((12, 231, 122))
+LINK_URI = "https://example.test/notice?a=1&b=2"
+
+
+def link_fixture(runtime, suffix):
+    image = Path(runtime) / f"notification body {suffix}.svg"
+    write_icon(image, BODY_IMAGE_COLOR)
+    target = Path(runtime) / f"notification-link-{suffix}.log"
+    target.write_text("", encoding="utf-8")
+    opener = Path(runtime) / f"notification-opener-{suffix}"
+    opener.write_text(
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$PLAINROOT_TEST_LINK_LOG\"\n", encoding="utf-8")
+    opener.chmod(0o700)
+    env = dict(os.environ, PLAINROOT_HOST_URI_OPENER=str(opener),
+               PLAINROOT_TEST_LINK_LOG=str(target))
+    markup = (f'<a href="{LINK_URI.replace("&", "&amp;")}"><b>Open</b> document</a>\n'
+              f'<img src="{image.as_uri()}" alt="Fixture image"/>')
+    return markup, target, env
+
 
 def hypr(command):
     return json.loads(subprocess.check_output(["hyprctl", "-j", command], text=True))
@@ -25,11 +44,28 @@ def wait_for(predicate, failure):
     raise AssertionError(failure)
 
 
-def count_pixels(geometry, color):
+def pixels(geometry):
     ppm = subprocess.check_output(["grim", "-s", "1", "-t", "ppm", "-g", geometry, "-"])
     magic, size, depth, rgb = ppm.split(b"\n", 3)
-    assert magic == b"P6" and depth == b"255" and len(rgb) == 3 * prod(map(int, size.split())), ppm[:30]
+    width, height = map(int, size.split())
+    assert magic == b"P6" and depth == b"255" and len(rgb) == 3 * prod((width, height)), ppm[:30]
+    return width, rgb
+
+
+def count_pixels(geometry, color):
+    _, rgb = pixels(geometry)
     return sum(rgb[i:i + 3] == color for i in range(0, len(rgb), 3))
+
+
+def image_link_point(geometry):
+    # The fixture image starts on the line below the link, at the same
+    # leading edge. Find its actual origin after compositor transitions.
+    width, rgb = pixels(geometry)
+    matching = [i // 3 for i in range(0, len(rgb), 3) if rgb[i:i + 3] == BODY_IMAGE_COLOR]
+    if len(matching) < 100:
+        return None
+    origin_x, origin_y = map(int, geometry.split()[0].split(","))
+    return origin_x + matching[0] % width + 12, origin_y + matching[0] // width - 10
 
 
 def main():
@@ -48,6 +84,7 @@ def main():
     replacement_color = bytes((10, 172, 228))
     write_icon(icon)
     write_icon(replacement_icon, replacement_color)
+    rich_body, link_log, daemon_env = link_fixture(runtime, "popup")
 
     def layers():
         levels = hypr("layers")[output["name"]]["levels"]
@@ -103,10 +140,11 @@ def main():
             for newer, older in zip(stack, stack[1:]))
 
     with subprocess.Popen([locale, language, notifications / "po",
-                           notifications / "plainroot-notificationsd"]) as daemon:
+                           notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
-            assert call("GetCapabilities").stdout.strip() == "(['body', 'icon-static', 'body-markup'],)"
+            assert call("GetCapabilities").stdout.strip() == (
+                "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images'],)")
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
@@ -200,6 +238,24 @@ def main():
             wait_for(lambda: not layer(), "client close did not remove the summary-only popup")
 
             notify = [notifications / "plainroot-notify", "--print-id", "--expire-time", "0"]
+            body_id = int(subprocess.check_output([*notify, "Linked body", rich_body], text=True))
+            rich_popup = wait_for(layer, "notification with an inline image did not appear")
+            rich_geometry = f'{rich_popup["x"]},{rich_popup["y"]} {rich_popup["w"]}x{rich_popup["h"]}'
+            wait_for(lambda: count_pixels(rich_geometry, BODY_IMAGE_COLOR) > 100,
+                     "the local image did not render inside the popup body")
+            assert link_log.read_text() == "", "the link opened before the user activated it"
+            x, y = wait_for(lambda: image_link_point(rich_geometry), "could not locate the popup link")
+            subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
+            wait_for(lambda: link_log.read_text().splitlines() == [LINK_URI],
+                     "the popup did not open the exact link on click")
+            assert int(subprocess.check_output(
+                [*notify, "--replace-id", str(body_id), "Replacement body", "No inline image"],
+                text=True)) == body_id
+            wait_for(lambda: count_pixels(rich_geometry, BODY_IMAGE_COLOR) == 0,
+                     "replacing the body did not remove its image")
+            call("CloseNotification", str(body_id))
+            wait_for(lambda: not layer(), "replaced rich popup did not close")
+
             stack_body = body if height < 450 else "Long body for the notification stack. " * 40
             popup_height = short["h"] if height < 450 else original["h"]
             oldest = int(subprocess.check_output(

@@ -34,12 +34,19 @@ name from Adwaita, hicolor, or the XDG icon directories. The daemon also
 accepts static images through the freedesktop `image-data` and `image-path`
 hints. Actions and sounds are future work.
 
-The body supports bold, italic, and underline using the XML-based
+The body supports bold, italic, underline, links, and local inline images using the XML-based
 [notification markup subset](https://specifications.freedesktop.org/notification/latest/markup.html).
-The Wayland daemon advertises `body-markup`. The summary is plain text.
-Link labels and image alternative text remain readable as text. Malformed
-markup falls back to literal text. The daemon and panel use the same libxml2
-parser policy, with external resources disabled.
+The Wayland daemon advertises `body-markup`, `body-hyperlinks`, and
+`body-images`. The summary is plain text. A link opens its desktop handler
+on click or keyboard activation. Supported destinations include HTTP, HTTPS,
+FTP, mailto, and local directory file URIs. Staged web links use the existing
+host URI opener.
+
+Each body can show up to four local PNG, JPEG, GIF, WebP, or SVG images with
+a maximum displayed size of 200 × 100 logical units per image. Image
+alternative text appears when the file is unavailable. Malformed markup
+falls back to literal text. Popup and panel history share the libxml2
+parser with external-resource loading disabled.
 
 ## Send and close notifications
 
@@ -47,6 +54,7 @@ parser policy, with external resources disabled.
 plainroot-notify 'Backup complete' 'Your files are up to date.'
 plainroot-notify --icon dialog-information 'Backup complete'
 plainroot-notify 'Backup complete' '<b>32 files</b> copied to <i>Archive</i>.'
+plainroot-notify 'Documentation' '<a href="https://example.org/">Open the manual</a>'
 id=$(plainroot-notify --print-id --expire-time 0 'Backup in progress')
 plainroot-notify --replace-id "$id" --expire-time 5000 'Backup finished'
 plainroot-notify --close "$id"
@@ -78,6 +86,9 @@ D-Bus activation when it is present.
   sender-supplied fields are display metadata.
 
 ## Workspace development
+
+See the [freedesktop coverage plan](SPEC-COVERAGE.md) for the remaining
+protocol and capability milestones.
 
 Build and stage with the desktop workspace. Use `just run-notificationsd`
 and `just run-notify` for build-tree binaries. To test against a private

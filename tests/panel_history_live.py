@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 from protocol import ICON_COLOR, call, dismiss_history, history, owns_name, write_icon
-from wayland_live import count_pixels, hypr, wait_for
+from wayland_live import LINK_URI, count_pixels, hypr, image_link_point, link_fixture, wait_for
 
 
 def main():
@@ -24,6 +24,7 @@ def main():
     menu_width = min(440, width - 22)
     icon = Path(runtime) / "missed notification.svg"
     write_icon(icon)
+    rich_body, link_log, panel_env = link_fixture(runtime, "history")
 
     def layer(namespace):
         return next((entry for entry in hypr("layers")[monitor["name"]]["levels"]["2"]
@@ -66,7 +67,7 @@ def main():
         click(26 if rtl else width - 26, 18)
 
     with subprocess.Popen([locale, language, panel_build / "po", panel_build / "plainroot-panel",
-                           "--config", root / "plainroot-panel/examples/config.lua"]) as panel:
+                           "--config", root / "plainroot-panel/examples/config.lua"], env=panel_env) as panel:
         try:
             wait_for(lambda: layer("org.plainroot.Panel"), "panel did not start")
             subprocess.run(["hyprctl", "dismissnotify"], check=True, stdout=subprocess.DEVNULL)
@@ -98,6 +99,18 @@ def main():
                     dismiss_history(markup_id)
                     wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
                              "styled history entry did not clear")
+                    rich_id = send(800, "Linked history", rich_body)
+                    wait_for(lambda: "Linked history" in history(),
+                             "notification with a linked body did not expire")
+                    point = wait_for(lambda: image_link_point(menu_geometry()),
+                                     "the local image did not render inside a history row")
+                    assert link_log.read_text() == ""
+                    click(*point)
+                    wait_for(lambda: link_log.read_text().splitlines() == [LINK_URI],
+                             "the history link did not open on click")
+                    dismiss_history(rich_id)
+                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                             "linked history entry did not clear")
                     expire("Missed notification", "A wrapped message. إشعار התראה " * 8,
                            app_icon=icon.as_uri())
                     assert "Missed notification" in history()

@@ -72,6 +72,29 @@ PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notification_markup_visit_v1(const char *body, size_t length,
                                      plainroot_notification_markup_fn visit, void *user_data);
 
+enum {
+  PLAINROOT_NOTIFICATION_BODY_TEXT = 0,
+  PLAINROOT_NOTIFICATION_BODY_LINK = 1,
+  PLAINROOT_NOTIFICATION_BODY_IMAGE = 2,
+};
+
+typedef struct {
+  plainroot_notification_markup_span_v1 base;
+  uint32_t kind;
+  /* Link URI or absolute local image path. NULL for ordinary text. */
+  const char *target;
+  uint32_t link_group;
+} plainroot_notification_markup_span_v2;
+
+typedef void (*plainroot_notification_markup_v2_fn)(
+    void *user_data, const plainroot_notification_markup_span_v2 *spans, size_t count);
+
+/* V2 preserves validated link destinations and image references. Image text
+ * is its alternative text. V2 has the same lifetime and IO rules as V1. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_markup_visit_v2(const char *body, size_t length,
+                                     plainroot_notification_markup_v2_fn visit, void *user_data);
+
 enum { PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1 = 64 };
 
 typedef struct plainroot_notification_history_watch plainroot_notification_history_watch;

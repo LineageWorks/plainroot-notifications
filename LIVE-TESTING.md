@@ -93,6 +93,8 @@ It checks the leading icon in LTR and RTL, and verifies replacement and removal
 of the icon on the same surface.
 It also checks that the daemon advertises body markup and that bold, italic,
 and underline change the rendered body without replacing the popup surface.
+The body-content fixtures use a local image and a test URI handler to check
+inline rendering, replacement, and the exact URI opened on explicit activation.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and

@@ -63,35 +63,6 @@ plainroot_ui_context *create_context(const plainroot_toolkit_font_set *fonts,
   return plainroot_toolkit_ui_context_create_with_fonts_v1(fonts, &options);
 }
 
-bool set_body(plainroot_ui_widget *widget, const std::string &source, uint32_t color, bool &has_body) {
-  struct Body {
-    plainroot_ui_widget *widget;
-    uint32_t color;
-    bool has_text = false;
-    bool rendered = false;
-  } body{widget, color};
-  const auto result = plainroot_notification_markup_visit_v1(source.data(), source.size(),
-      [](void *data, const plainroot_notification_markup_span_v1 *spans, size_t count) {
-        auto &body = *static_cast<Body *>(data);
-        std::vector<plainroot_ui_rich_text_span_v1> runs;
-        runs.reserve(count);
-        for (size_t index = 0; index < count; ++index) {
-          const auto &span = spans[index];
-          uint32_t decorations = 0;
-          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_BOLD) decorations |= PLAINROOT_UI_RICH_TEXT_BOLD;
-          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_ITALIC) decorations |= PLAINROOT_UI_RICH_TEXT_ITALIC;
-          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_UNDERLINE) decorations |= PLAINROOT_UI_RICH_TEXT_UNDERLINE;
-          runs.push_back({sizeof(plainroot_ui_rich_text_span_v1), span.text,
-              static_cast<uint32_t>(span.length), body.color, decorations, nullptr, 0, nullptr, nullptr});
-        }
-        body.has_text = count != 0;
-        body.rendered = plainroot_ui_rich_text_append_spans_v1(body.widget, runs.data(), runs.size()) ==
-            PLAINROOT_UI_RESULT_OK;
-      }, &body);
-  has_body = body.has_text;
-  return result == PLAINROOT_NOTIFICATIONS_OK && body.rendered;
-}
-
 }  // namespace
 
 Popup::Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
@@ -109,7 +80,10 @@ void Popup::hide() {
   if (window_ != nullptr) plainroot_toolkit_window_destroy(window_);
   window_ = nullptr;
   texture_ = 0;
+  body_textures_.fill(0);
   ready_ = false;
+  keyboard_enabled_ = false;
+  keyboard_armed_ = false;
 }
 
 bool Popup::release_context() {
@@ -161,6 +135,8 @@ bool Popup::build_content(const char *language) {
     if (event->type == PLAINROOT_UI_EVENT_POINTER_DOWN) {
       auto &popup = *static_cast<Popup *>(data);
       popup.interact_(popup.data_, popup.id_);
+      popup.keyboard_armed_ = true;
+      popup.update_keyboard();
     }
     return PLAINROOT_UI_RESULT_OK;
   };
@@ -248,6 +224,11 @@ bool Popup::create(uint64_t output_id) {
         auto &popup = *static_cast<Popup *>(data);
         popup.ready_ = true;
         popup.update_icon();
+        if (plainroot_notification_body_has_images_v1(popup.body_model_.get()) &&
+            popup.render_body()) {
+          const auto height = popup.measure_height(true);
+          if (height != 0) popup.bounds_.height = height;
+        }
         (void)popup.resize();
         popup.shown_(popup.data_, popup.id_);
       }, this) == PLAINROOT_TOOLKIT_RESULT_OK;
@@ -258,7 +239,7 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
     icon_ = notice.icon;
     icon_dirty_ = true;
   }
-  uint32_t body_color = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
+  body_color_ = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
   std::array<plainroot_ui_style_rule_v2, 4> rules{};
   size_t rule_count = 0;
   if (notice.urgency == PLAINROOT_NOTIFICATION_CRITICAL ||
@@ -267,7 +248,7 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
     const auto colors = notice.urgency == PLAINROOT_NOTIFICATION_CRITICAL
         ? Colors{PLAINROOT_UI_COLOR_ERROR_V3, PLAINROOT_UI_COLOR_ON_ERROR_V3}
         : Colors{PLAINROOT_UI_COLOR_INFO_V5, PLAINROOT_UI_COLOR_ON_INFO_V5};
-    body_color = colors.foreground;
+    body_color_ = colors.foreground;
     auto &[card, body_scroll, summary, dismiss] = rules;
     for (auto &rule : rules) {
       rule.struct_size = sizeof(rule);
@@ -281,7 +262,7 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
     body_scroll.widget_role = PLAINROOT_UI_WIDGET_SCROLL_AREA;
     summary.widget_role = PLAINROOT_UI_WIDGET_LABEL;
     summary.declarations.base.property_mask = PLAINROOT_UI_STYLE_TEXT_COLOR_ROLE;
-    summary.declarations.base.text_color_role = body_color;
+    summary.declarations.base.text_color_role = body_color_;
     dismiss = summary;
     dismiss.widget_role = PLAINROOT_UI_WIDGET_BUTTON;
     rule_count = rules.size();
@@ -289,15 +270,58 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
 
   const std::string_view summary = notice.summary.empty()
       ? tr("Notification") : std::string_view(notice.summary);
+  body_model_.reset(plainroot_notification_body_create_v1(notice.body.data(), notice.body.size()));
+  if (!body_model_) return false;
+  has_body = plainroot_notification_body_has_content_v1(body_model_.get()) != 0;
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
   return plainroot_ui_context_set_style_rules_v2(context_, rules.data(), rule_count) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(icon_slot_, icon_ != nullptr) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
-      plainroot_ui_rich_text_clear_v1(body_) == PLAINROOT_UI_RESULT_OK &&
-      set_body(body_, notice.body, body_color, has_body) &&
+      render_body() &&
       plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK;
+}
+
+bool Popup::render_body() {
+  plainroot_notification_body_view_v1 options{};
+  options.struct_size = sizeof(options);
+  options.text_color = body_color_;
+  options.link_color = body_color_ == PLAINROOT_UI_COLOR_ON_SURFACE_V3
+      ? uint32_t{PLAINROOT_UI_COLOR_PRIMARY_V3} : body_color_;
+  options.link_activated = [](void *data, const char *uri, uint32_t length) {
+    auto &popup = *static_cast<Popup *>(data);
+    popup.interact_(popup.data_, popup.id_);
+    if (plainroot_notification_body_open_link_v1(uri, length) != PLAINROOT_NOTIFICATIONS_OK)
+      g_warning("Could not open notification link");
+  };
+  options.link_data = this;
+  options.upload_data = this;
+  if (ready_) {
+    options.upload = [](void *data, size_t index, const plainroot_toolkit_image_data_v1 *pixels) {
+      auto &popup = *static_cast<Popup *>(data);
+      auto &texture = popup.body_textures_[index];
+      const auto result = texture == 0
+          ? plainroot_toolkit_window_create_image_v1(
+                popup.window_, pixels, &texture, nullptr, 0)
+          : plainroot_toolkit_window_update_image_v1(
+                popup.window_, texture, pixels, nullptr, 0);
+      return result == PLAINROOT_TOOLKIT_RESULT_OK ? texture : plainroot_render_image_id{};
+    };
+  }
+  return plainroot_ui_rich_text_clear_v1(body_) == PLAINROOT_UI_RESULT_OK &&
+      plainroot_notification_body_append_v1(body_model_.get(), body_, &options) == PLAINROOT_UI_RESULT_OK;
+}
+
+void Popup::update_keyboard() {
+  const bool wants_keyboard = keyboard_armed_ &&
+      plainroot_notification_body_has_links_v1(body_model_.get()) != 0;
+  if (wants_keyboard == keyboard_enabled_) return;
+  const auto mode = wants_keyboard ? PLAINROOT_TOOLKIT_LAYER_KEYBOARD_ON_DEMAND
+                                   : PLAINROOT_TOOLKIT_LAYER_KEYBOARD_NONE;
+  if (plainroot_toolkit_layer_window_set_keyboard_interactivity_v1(window_, mode) ==
+      PLAINROOT_TOOLKIT_RESULT_OK)
+    keyboard_enabled_ = wants_keyboard;
 }
 
 void Popup::update_icon() {
@@ -346,8 +370,11 @@ bool Popup::prepare(const Notification &notice, uint32_t width, uint32_t height_
 bool Popup::show(uint64_t output_id, int32_t top) {
   bounds_.top = top;
   if (window_ == nullptr && !create(output_id)) return false;
-  if (ready_ && !resize()) return false;
-  if (ready_) update_icon();
+  if (ready_) {
+    if (!resize()) return false;
+    update_keyboard();
+    update_icon();
+  }
   if (content_changed_ && plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
   if (content_changed_ && ready_) shown_(data_, id_);
