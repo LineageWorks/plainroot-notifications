@@ -49,6 +49,29 @@ plainroot_notifications_send_v1(const plainroot_notification_v1 *notification,
 PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notifications_close_v1(uint32_t id);
 
+enum {
+  PLAINROOT_NOTIFICATION_MARKUP_BOLD = 1u << 0,
+  PLAINROOT_NOTIFICATION_MARKUP_ITALIC = 1u << 1,
+  PLAINROOT_NOTIFICATION_MARKUP_UNDERLINE = 1u << 2,
+};
+
+typedef struct {
+  const char *text;
+  size_t length;
+  uint32_t style;
+} plainroot_notification_markup_span_v1;
+
+typedef void (*plainroot_notification_markup_fn)(
+    void *user_data, const plainroot_notification_markup_span_v1 *spans, size_t count);
+
+/* Parse one notification body and call the visitor once. It borrows the
+ * spans and strings until it returns. Malformed or overly complex markup
+ * falls back to literal text. Tabs and unsupported controls are normalized
+ * for display. This call performs no resource IO. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_markup_visit_v1(const char *body, size_t length,
+                                     plainroot_notification_markup_fn visit, void *user_data);
+
 enum { PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1 = 64 };
 
 typedef struct plainroot_notification_history_watch plainroot_notification_history_watch;

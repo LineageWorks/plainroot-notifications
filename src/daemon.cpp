@@ -409,7 +409,7 @@ const sd_bus_vtable Daemon::vtable_[]{
     SD_BUS_METHOD("GetCapabilities", "", "as", [](sd_bus_message *message, void *data, sd_bus_error *) {
       return static_cast<Daemon *>(data)->application_ == nullptr
           ? sd_bus_reply_method_return(message, "as", 0)
-          : sd_bus_reply_method_return(message, "as", 2, "body", "icon-static");
+          : sd_bus_reply_method_return(message, "as", 3, "body", "icon-static", "body-markup");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetServerInformation", "", "ssss", [](sd_bus_message *message, void *, sd_bus_error *) {
       return sd_bus_reply_method_return(message, "ssss", "PlainrootDE Notifications",

@@ -91,6 +91,8 @@ notification ID and Wayland layer. It then fills the stack to verify
 newest-first order, overflow hiding and restoration, and per-card dismissal.
 It checks the leading icon in LTR and RTL, and verifies replacement and removal
 of the icon on the same surface.
+It also checks that the daemon advertises body markup and that bold, italic,
+and underline change the rendered body without replacing the popup surface.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and
@@ -100,7 +102,7 @@ cases, the dismiss button should stay reachable.
 Run the panel history fixture in the same private debug session setup. It
 starts the panel before the notification daemon and verifies live insertion,
 newest-first order, and exclusion of clicked or dismissed popups. It checks
-retained icons, low-urgency row colors, pointer and keyboard dismissal, and
+retained icons, body formatting, low-urgency row colors, pointer and keyboard dismissal, and
 badge updates.
 
 ```sh

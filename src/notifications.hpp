@@ -46,7 +46,8 @@ class Popup {
  public:
   using Callback = void (*)(void *, uint32_t);
 
-  Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
+  Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
+        uint32_t id, Callback dismiss,
         Callback shown, Callback interact, void *data);
   ~Popup();
   Popup(const Popup &) = delete;
@@ -71,10 +72,11 @@ class Popup {
   uint32_t measure_height(bool has_body);
   bool resize();
   bool build_content(const char *language);
-  bool set_content(const Notification &notification);
+  bool set_content(const Notification &notification, bool &has_body);
   void update_icon();
 
   plainroot_toolkit_application *application_;
+  const plainroot_toolkit_font_set *fonts_;
   Callback dismiss_;
   Callback shown_;
   Callback interact_;
@@ -111,6 +113,8 @@ class PopupStack {
   Popup::Callback shown_;
   Popup::Callback interact_;
   void *data_;
+  std::unique_ptr<plainroot_toolkit_font_set, decltype(&plainroot_toolkit_font_set_destroy)>
+      fonts_{nullptr, plainroot_toolkit_font_set_destroy};
   std::list<Popup> visible_;
   std::list<Popup> retired_;
   unsigned cleanup_source_ = 0;

@@ -62,6 +62,19 @@ def main():
         selection = ["-o", output["name"]] if geometry is None else ["-g", geometry]
         return subprocess.check_output(["grim", *selection, "-"])
 
+    def settled_frame(geometry):
+        previous = None
+        stable = 0
+
+        def snapshot():
+            nonlocal previous, stable
+            image = frame(geometry)
+            stable = stable + 1 if image == previous else 0
+            previous = image
+            return image if stable >= 3 else None
+
+        return wait_for(snapshot, "the popup did not settle")
+
     def card_color(popup, bottom_inset):
         x = popup["x"] + popup["w"] // 2
         y = popup["y"] + popup["h"] - bottom_inset
@@ -93,7 +106,7 @@ def main():
                            notifications / "plainroot-notificationsd"]) as daemon:
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
-            assert call("GetCapabilities").stdout.strip() == "(['body', 'icon-static'],)"
+            assert call("GetCapabilities").stdout.strip() == "(['body', 'icon-static', 'body-markup'],)"
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
@@ -140,6 +153,22 @@ def main():
                 lambda: (current := layer()) and compact["h"] < current["h"] < original["h"] and current,
                 "the surface did not grow to fit a short body")
             assert short["address"] == original["address"], "restoring the body recreated the layer"
+
+            sample = "Markup sample"
+            bounds = f'{short["x"] + 20},{short["y"] + 62} {short["w"] - 40}x30'
+            mixed_frame = settled_frame(bounds)
+            assert int(subprocess.check_output([*replace, summary, sample], text=True)) == notification
+            wait_for(lambda: frame(bounds) != mixed_frame, "the plain markup sample did not paint")
+            plain_sample = settled_frame(bounds)
+            for tag in ("b", "i", "u"):
+                assert int(subprocess.check_output(
+                    [*replace, summary, f"<{tag}>{sample}</{tag}>"], text=True)) == notification
+                wait_for(lambda: frame(bounds) != plain_sample, f"<{tag}> did not style the body")
+                assert int(subprocess.check_output([*replace, summary, sample], text=True)) == notification
+                wait_for(lambda: frame(bounds) == plain_sample, f"<{tag}> styling survived replacement")
+                assert layer()["address"] == original["address"], "markup replaced the popup surface"
+            assert int(subprocess.check_output([*replace, summary, body], text=True)) == notification
+            wait_for(lambda: frame(bounds) == mixed_frame, "restoring mixed-script content did not paint")
 
             normal_color = card_color(short, 8)
             colors = {"normal": normal_color}
@@ -223,7 +252,7 @@ def main():
             daemon.terminate()
     assert daemon.returncode == 0
     print(f"{language} {width}×{height}: popup heights {original['h']} → {compact['h']} → "
-          f"{short['h']}, urgency colors verified, same surface and dismissed.")
+          f"{short['h']}, markup and urgency colors verified, same surface and dismissed.")
     print(f"Notification column fits {capacity} cards and restores the oldest hidden card.")
 
 

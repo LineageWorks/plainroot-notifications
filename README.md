@@ -34,11 +34,19 @@ name from Adwaita, hicolor, or the XDG icon directories. The daemon also
 accepts static images through the freedesktop `image-data` and `image-path`
 hints. Actions and sounds are future work.
 
+The body supports bold, italic, and underline using the XML-based
+[notification markup subset](https://specifications.freedesktop.org/notification/latest/markup.html).
+The Wayland daemon advertises `body-markup`. The summary is plain text.
+Link labels and image alternative text remain readable as text. Malformed
+markup falls back to literal text. The daemon and panel use the same libxml2
+parser policy, with external resources disabled.
+
 ## Send and close notifications
 
 ```sh
 plainroot-notify 'Backup complete' 'Your files are up to date.'
 plainroot-notify --icon dialog-information 'Backup complete'
+plainroot-notify 'Backup complete' '<b>32 files</b> copied to <i>Archive</i>.'
 id=$(plainroot-notify --print-id --expire-time 0 'Backup in progress')
 plainroot-notify --replace-id "$id" --expire-time 5000 'Backup finished'
 plainroot-notify --close "$id"

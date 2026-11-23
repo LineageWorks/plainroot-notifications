@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from protocol import ICON_COLOR, call, history, owns_name, write_icon
+from protocol import ICON_COLOR, call, dismiss_history, history, owns_name, write_icon
 from wayland_live import count_pixels, hypr, wait_for
 
 
@@ -21,6 +21,7 @@ def main():
     monitor = hypr("monitors")[0]
     width, height = monitor["width"], monitor["height"]
     rtl = language in ("ar", "he")
+    menu_width = min(440, width - 22)
     icon = Path(runtime) / "missed notification.svg"
     write_icon(icon)
 
@@ -32,8 +33,8 @@ def main():
         return layer("org.plainroot.Notifications")
 
     def menu_geometry():
-        left = 0 if rtl else max(0, width - 368)
-        return f"{left},240 {min(width, 368)}x{min(height, 540) - 240}"
+        left = 0 if rtl else width - menu_width
+        return f"{left},240 {menu_width}x{min(height, 540) - 240}"
 
     def menu_view():
         return subprocess.check_output(["grim", "-g", menu_geometry(), "-"])
@@ -80,6 +81,23 @@ def main():
                                    notifications / "plainroot-notificationsd"]) as daemon:
                 try:
                     wait_for(owns_name, "daemon did not start")
+                    plain_id = send(800, "Missed notification", "Markup history sample",
+                                    app_icon=icon.as_uri())
+                    wait_for(lambda: "Markup history sample" in history(), "plain history entry did not expire")
+                    plain_view = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
+                                          "plain history entry did not render")
+                    dismiss_history(plain_id)
+                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                             "plain history entry did not clear")
+                    markup_id = send(800, "Missed notification", "<b><i><u>Markup history sample</u></i></b>",
+                                     app_icon=icon.as_uri())
+                    wait_for(lambda: "Markup history sample" in history(), "styled history entry did not expire")
+                    styled_view = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
+                                           "styled history entry did not render")
+                    assert plain_view != styled_view, "markup had no effect in the panel"
+                    dismiss_history(markup_id)
+                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                             "styled history entry did not clear")
                     expire("Missed notification", "A wrapped message. إشعار התראה " * 8,
                            app_icon=icon.as_uri())
                     assert "Missed notification" in history()
@@ -142,7 +160,7 @@ def main():
             assert daemon.returncode == 0 and panel.poll() is None
         finally:
             panel.terminate()
-    print(f"{language} {width}×{height}: icons, Info styling, row dismissal, focus and badge updates passed.")
+    print(f"{language} {width}×{height}: markup, icons, Info styling, row dismissal, focus and badge updates passed.")
 
 
 if __name__ == "__main__":

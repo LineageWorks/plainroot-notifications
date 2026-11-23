@@ -41,14 +41,8 @@ bool add(plainroot_ui_widget *parent, plainroot_ui_widget *child) {
   return plainroot_ui_widget_add_child_v1(parent, child) == PLAINROOT_UI_RESULT_OK;
 }
 
-plainroot_ui_context *create_context(const char *language) {
-  plainroot_toolkit_font_resolver_options_v1 fonts_options{};
-  fonts_options.struct_size = sizeof(fonts_options);
-  fonts_options.language = language;
-  const auto fonts = std::unique_ptr<plainroot_toolkit_font_set,
-      decltype(&plainroot_toolkit_font_set_destroy)>(
-      plainroot_toolkit_font_set_create_v1(&fonts_options), plainroot_toolkit_font_set_destroy);
-
+plainroot_ui_context *create_context(const plainroot_toolkit_font_set *fonts,
+                                     const char *language) {
   plainroot_ui_theme_v3 theme{};
   theme.struct_size = sizeof(theme);
   if (!fonts || plainroot_ui_theme_default_v3(PLAINROOT_UI_THEME_DARK, &theme) !=
@@ -66,14 +60,44 @@ plainroot_ui_context *create_context(const char *language) {
   text.text_direction = plainroot_i18n_get_layout_direction_for_tag_v1(language) ==
       PLAINROOT_I18N_LAYOUT_DIRECTION_RTL ? PLAINROOT_UI_TEXT_RTL : PLAINROOT_UI_TEXT_LTR;
   options.base.theme = &theme;
-  return plainroot_toolkit_ui_context_create_with_fonts_v1(fonts.get(), &options);
+  return plainroot_toolkit_ui_context_create_with_fonts_v1(fonts, &options);
+}
+
+bool set_body(plainroot_ui_widget *widget, const std::string &source, uint32_t color, bool &has_body) {
+  struct Body {
+    plainroot_ui_widget *widget;
+    uint32_t color;
+    bool has_text = false;
+    bool rendered = false;
+  } body{widget, color};
+  const auto result = plainroot_notification_markup_visit_v1(source.data(), source.size(),
+      [](void *data, const plainroot_notification_markup_span_v1 *spans, size_t count) {
+        auto &body = *static_cast<Body *>(data);
+        std::vector<plainroot_ui_rich_text_span_v1> runs;
+        runs.reserve(count);
+        for (size_t index = 0; index < count; ++index) {
+          const auto &span = spans[index];
+          uint32_t decorations = 0;
+          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_BOLD) decorations |= PLAINROOT_UI_RICH_TEXT_BOLD;
+          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_ITALIC) decorations |= PLAINROOT_UI_RICH_TEXT_ITALIC;
+          if (span.style & PLAINROOT_NOTIFICATION_MARKUP_UNDERLINE) decorations |= PLAINROOT_UI_RICH_TEXT_UNDERLINE;
+          runs.push_back({sizeof(plainroot_ui_rich_text_span_v1), span.text,
+              static_cast<uint32_t>(span.length), body.color, decorations, nullptr, 0, nullptr, nullptr});
+        }
+        body.has_text = count != 0;
+        body.rendered = plainroot_ui_rich_text_append_spans_v1(body.widget, runs.data(), runs.size()) ==
+            PLAINROOT_UI_RESULT_OK;
+      }, &body);
+  has_body = body.has_text;
+  return result == PLAINROOT_NOTIFICATIONS_OK && body.rendered;
 }
 
 }  // namespace
 
-Popup::Popup(plainroot_toolkit_application *application, uint32_t id, Callback dismiss,
+Popup::Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
+             uint32_t id, Callback dismiss,
              Callback shown, Callback interact, void *data)
-    : application_(application), dismiss_(dismiss), shown_(shown), interact_(interact),
+    : application_(application), fonts_(fonts), dismiss_(dismiss), shown_(shown), interact_(interact),
       data_(data), id_(id) {}
 
 Popup::~Popup() {
@@ -106,7 +130,7 @@ int32_t Popup::gap() const {
 }
 
 bool Popup::build_content(const char *language) {
-  context_ = create_context(language);
+  context_ = create_context(fonts_, language);
   if (context_ == nullptr) return false;
   float gap = 8;
   plainroot_ui_context_spacing_v2(context_, PLAINROOT_UI_SPACE_2, &gap);
@@ -229,7 +253,7 @@ bool Popup::create(uint64_t output_id) {
       }, this) == PLAINROOT_TOOLKIT_RESULT_OK;
 }
 
-bool Popup::set_content(const Notification &notice) {
+bool Popup::set_content(const Notification &notice, bool &has_body) {
   if (icon_ != notice.icon) {
     icon_ = notice.icon;
     icon_dirty_ = true;
@@ -265,18 +289,15 @@ bool Popup::set_content(const Notification &notice) {
 
   const std::string_view summary = notice.summary.empty()
       ? tr("Notification") : std::string_view(notice.summary);
-  const bool has_body = !notice.body.empty();
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
   return plainroot_ui_context_set_style_rules_v2(context_, rules.data(), rule_count) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(icon_slot_, icon_ != nullptr) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
-      plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_rich_text_clear_v1(body_) == PLAINROOT_UI_RESULT_OK &&
-      (!has_body || plainroot_ui_rich_text_append_v1(
-          body_, notice.body.data(), notice.body.size(), body_color,
-          0, nullptr, 0, nullptr, nullptr) == PLAINROOT_UI_RESULT_OK);
+      set_body(body_, notice.body, body_color, has_body) &&
+      plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK;
 }
 
 void Popup::update_icon() {
@@ -316,7 +337,8 @@ bool Popup::prepare(const Notification &notice, uint32_t width, uint32_t height_
     return true;
   bounds_.width = width;
   height_limit_ = height_limit;
-  bounds_.height = set_content(notice) ? measure_height(!notice.body.empty()) : 0;
+  bool has_body = false;
+  bounds_.height = set_content(notice, has_body) ? measure_height(has_body) : 0;
   content_changed_ = bounds_.height != 0;
   return content_changed_;
 }
@@ -354,7 +376,13 @@ void PopupStack::refresh(const std::list<Notification> &notifications) {
   }
 
   std::list<Popup> next;
-  if (fits_output) {
+  if (fits_output && !notifications.empty() && !fonts_) {
+    plainroot_toolkit_font_resolver_options_v1 options{};
+    options.struct_size = sizeof(options);
+    options.language = plainroot_i18n_language_tag_v1();
+    fonts_.reset(plainroot_toolkit_font_set_create_with_emphasis_v1(&options));
+  }
+  if (fits_output && fonts_) {
     const auto width = std::min(maximum_width, output.width_logical - 2 * edge_margin);
     const auto bottom = std::min(output.height_logical, static_cast<uint32_t>(INT32_MAX)) -
         bottom_clearance;
@@ -365,7 +393,7 @@ void PopupStack::refresh(const std::list<Notification> &notifications) {
       auto popup = std::ranges::find(visible_, notice.id, &Popup::id);
       if (popup == visible_.end()) {
         try {
-          popup = visible_.emplace(visible_.end(), application_, notice.id, dismiss_, shown_,
+          popup = visible_.emplace(visible_.end(), application_, fonts_.get(), notice.id, dismiss_, shown_,
                                    interact_, data_);
         } catch (const std::bad_alloc &) {
           break;
