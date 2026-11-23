@@ -83,7 +83,6 @@ live_notify_test he --phone-size 844x390
 live_notify_test ar --tablet
 live_notify_test de --tablet-size 1024x768
 live_notify_test ru --laptop
-live_notify_test en --laptop --monitors 2
 ```
 
 The fixture checks that the popup paints at the upper trailing edge and
@@ -102,8 +101,8 @@ actions. The D-Bus monitor verifies the activation token and action signal
 reach the same client before the notification closes.
 The fixture also replaces a popup positioned by a coordinate pair with one
 that has only a single coordinate, verifying it returns to the default stack.
-For a placement-only multi-output check, append `--placement-only` after the
-locale argument to `wayland_live.py`.
+For a placement-only multi-output check, run
+`just debug-session --laptop --monitors 2 -- python3 -B plainroot-notifications/tests/wayland_live.py build en --placement-only`.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and
@@ -178,7 +177,8 @@ argument_monitor=$!
 
 | Case | Action | Expected result |
 | --- | --- | --- |
-| Expiration | Send with `plainroot-notify --print-id --expire-time 2000 'Expires'` and wait. | The popup disappears and `NotificationClosed` reports the returned ID with reason 1. |
+| Transient expiration | Send with `notify-send --transient --print-id --expire-time 2000 'Expires'` and wait. | The popup disappears and `NotificationClosed` reports reason 1. |
+| Persistent timeout | Send with `plainroot-notify --print-id --expire-time 2000 'Retain in history'`, wait, and recall it by ID. | The popup moves to history on timeout. Recall removes it and reports reason 3. |
 | User dismissal | Send with `--expire-time 0` and click the dismiss icon. | The popup disappears and the reason is 2. |
 | Client close | Send with `--expire-time 0` and run `plainroot-ctl notify close ID`. | The popup disappears and the reason is 3. |
 | Critical urgency | Send with `--urgency critical`, wait at least 10 seconds, then dismiss. | The popup persists until dismissal. |

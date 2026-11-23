@@ -26,6 +26,8 @@ protocol test fixtures.
    that supports `persistence`. Keep explicit dismissal and sender recall
    coupled to the live notification ID. Verify expiry, retained history,
    daemon restart, transient entries, and action delivery at each state.
+   Persisted IDs can be restored, replaced, or withdrawn. Add panel controls
+   for invoking actions on retained notifications whose sender is still active.
 5. **Sound.** Integrate notification playback for `sound-file` and
    `sound-name`, with `suppress-sound` taking precedence. Verify themed sound
    lookup and playback lifecycle before advertising `sound`.

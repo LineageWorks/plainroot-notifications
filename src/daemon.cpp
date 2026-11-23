@@ -1,6 +1,7 @@
 #include "notifications.hpp"
 #include "bus_watch.h"
 #include "protocol.h"
+#include "retention.hpp"
 
 #include <plainroot/i18n/i18n.h>
 #include <plainroot/notifications/client.h>
@@ -207,6 +208,17 @@ class Daemon {
     if (status < 0) return status;
     status = sd_bus_request_name(bus_, NOTIFICATIONS_INTERFACE, 0);
     if (status < 0) return status;
+    sd_id128_t bus_id{};
+    std::array<char, SD_ID128_STRING_MAX> bus_id_text{};
+    if (sd_bus_get_bus_id(bus_, &bus_id) >= 0) sd_id128_to_string(bus_id, bus_id_text.data());
+    try {
+      if (!store_.open(bus_id_text.data()) || !store_.read(next_id_, history_)) {
+        store_.close();
+        g_warning("Unable to open persistent notification history");
+      }
+    } catch (const std::bad_alloc &) {
+      return -ENOMEM;
+    }
     watch_ = notification_bus_watch_attach(bus_, [](gpointer data) -> gboolean {
       auto &daemon = *static_cast<Daemon *>(data);
       for (unsigned i = 0; i < 32; ++i) {
@@ -263,19 +275,41 @@ class Daemon {
     return std::ranges::find(notifications_, id, &Notification::id);
   }
 
+  auto find_history(uint32_t id) {
+    return std::ranges::find(history_, id, &Notification::id);
+  }
+
   void closed(uint32_t id, uint32_t reason) {
     (void)sd_bus_emit_signal(bus_, NOTIFICATIONS_PATH, NOTIFICATIONS_INTERFACE,
                              "NotificationClosed", "uu", id, reason);
   }
 
+  void erase_active(std::list<Notification>::iterator entry) {
+    cancel_invocation(entry->id);
+    notifications_.erase(entry);
+    refresh_later();
+  }
+
   bool close(uint32_t id, uint32_t reason) {
     const auto entry = find(id);
-    if (entry == notifications_.end()) return false;
-    cancel_invocation(id);
-    notifications_.erase(entry);
+    if (entry != notifications_.end()) {
+      if (!remove_persisted(*entry)) return false;
+      erase_active(entry);
+    } else {
+      const auto missed = find_history(id);
+      if (missed == history_.end() || !store_.available() || !remove_persisted(*missed))
+        return false;
+      history_.erase(missed);
+      publish_history();
+    }
     closed(id, reason);
-    refresh_later();
     return true;
+  }
+
+  bool remove_persisted(const Notification &notice) {
+    if (!store_.available() || notice.transient || store_.remove(notice.id)) return true;
+    g_warning("Unable to remove a notification from persistent history");
+    return false;
   }
 
   void refresh_later() {
@@ -362,14 +396,17 @@ class Daemon {
   void invoke(uint32_t id, const char *key, const char *token) {
     const auto entry = find(id);
     if (entry == notifications_.end()) return;
+    const bool stays_open = entry->resident && !entry->transient;
+    if (!stays_open && !remove_persisted(*entry)) return;
     if (token != nullptr && *token != '\0') action_signal(*entry, "ActivationToken", token);
     action_signal(*entry, "ActionInvoked", key);
-    if (entry->resident && !entry->transient) {
+    if (stays_open) {
       entry->interacted = true;
       entry->deadline.reset();
       schedule_expiry();
     } else {
-      close(id, 2);
+      erase_active(entry);
+      closed(id, 2);
     }
   }
 
@@ -380,13 +417,16 @@ class Daemon {
         NOTIFICATION_HISTORY_PROPERTY_V4, nullptr);
   }
 
-  static int dismiss_history_entry(sd_bus_message *message, void *data, sd_bus_error *) {
+  static int dismiss_history_entry(sd_bus_message *message, void *data, sd_bus_error *error) {
     auto &daemon = *static_cast<Daemon *>(data);
     uint32_t id = 0;
     const int status = sd_bus_message_read(message, "u", &id);
     if (status < 0) return status;
-    const auto entry = std::ranges::find(daemon.history_, id, &Notification::id);
-    if (entry != daemon.history_.end()) {
+    const auto entry = daemon.find_history(id);
+    if (entry == daemon.history_.end()) return sd_bus_reply_method_return(message, "");
+    if (daemon.store_.available()) {
+      if (!daemon.close(id, 2)) return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
+    } else {
       daemon.history_.erase(entry);
       daemon.publish_history();
     }
@@ -439,13 +479,19 @@ class Daemon {
       const auto current = entry++;
       if (!current->deadline || *current->deadline > now) continue;
       const auto id = current->id;
-      if (current->interacted || current->transient) {
+      const bool complete = current->interacted || current->transient;
+      if (complete) {
+        if (!remove_persisted(*current)) {
+          current->deadline = now + std::chrono::seconds(2);
+          continue;
+        }
         notifications_.erase(current);
       } else {
+        current->deadline.reset();
         history_.splice(history_position, notifications_, current);
         history_changed = true;
       }
-      closed(id, 1);
+      if (complete || !store_.available()) closed(id, 1);
     }
     if (history_changed) {
       while (history_.size() > PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1)
@@ -492,15 +538,24 @@ class Daemon {
         return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, nullptr);
       if (hints.urgency > PLAINROOT_NOTIFICATION_CRITICAL)
         hints.urgency = PLAINROOT_NOTIFICATION_NORMAL;
-      const auto entry = daemon.find(replaces);
-      const auto is_new = entry == daemon.notifications_.end();
+      const auto active = daemon.find(replaces);
+      const auto missed = active == daemon.notifications_.end() && daemon.store_.available()
+          ? daemon.find_history(replaces) : daemon.history_.end();
+      const bool from_history = missed != daemon.history_.end();
+      const bool is_new = active == daemon.notifications_.end() && !from_history;
       if (is_new && replaces != 0)
         return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
-      if (is_new && daemon.notifications_.size() >= maximum_active)
+      if ((is_new || from_history) && daemon.notifications_.size() >= maximum_active)
+        return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
+      if (daemon.store_.available() && !hints.transient && !from_history &&
+          (is_new || active->transient) &&
+          daemon.history_.size() + std::ranges::count_if(daemon.notifications_, [](const auto &notice) {
+            return !notice.transient;
+          }) >= PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1)
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
       if (is_new && daemon.next_id_ == std::numeric_limits<uint32_t>::max())
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
-      const auto id = is_new ? ++daemon.next_id_ : replaces;
+      const auto id = is_new ? daemon.next_id_ + 1 : replaces;
       Notification notice{.id = id, .summary = summary, .body = body,
                           .icon = notification_icon(hints, icon),
                           .actions = std::move(actions), .sender = sd_bus_message_get_sender(message),
@@ -512,11 +567,26 @@ class Daemon {
                           .deadline = std::nullopt};
       if (hints.x && hints.y) notice.placement = Placement{*hints.x, *hints.y};
       if (daemon.application_ == nullptr) notice.start_timeout();
-      if (is_new) daemon.notifications_.push_front(std::move(notice));
-      else {
+      const auto sequence = is_new ? id : daemon.next_id_;
+      if (is_new) {
+        daemon.notifications_.push_front(std::move(notice));
+        if (daemon.store_.available() && !daemon.store_.write(sequence, daemon.notifications_.front())) {
+          daemon.notifications_.pop_front();
+          return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
+        }
+        daemon.next_id_ = sequence;
+      } else {
+        if (daemon.store_.available() && !daemon.store_.write(sequence, notice))
+          return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
         daemon.cancel_invocation(id);
-        notice.interacted = entry->interacted;
-        *entry = std::move(notice);
+        if (from_history) {
+          *missed = std::move(notice);
+          daemon.notifications_.splice(daemon.notifications_.begin(), daemon.history_, missed);
+          daemon.publish_history();
+        } else {
+          notice.interacted = active->interacted;
+          *active = std::move(notice);
+        }
       }
       daemon.refresh_later();
       return sd_bus_reply_method_return(message, "u", id);
@@ -546,6 +616,7 @@ class Daemon {
   std::list<Notification> notifications_;
   std::list<Notification> history_;
   std::list<Invocation> invocations_;
+  NotificationStore store_;
   guint refresh_source_ = 0, expiry_source_ = 0, interrupt_ = 0, terminate_ = 0;
   uint32_t next_id_ = 0;
   bool failed_ = false;
@@ -556,10 +627,11 @@ const sd_bus_vtable Daemon::vtable_[]{
     SD_BUS_METHOD("Notify", NOTIFICATIONS_REQUEST, "u", notify, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("CloseNotification", "u", "", close_request, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetCapabilities", "", "as", [](sd_bus_message *message, void *data, sd_bus_error *) {
-      return static_cast<Daemon *>(data)->application_ == nullptr
-          ? sd_bus_reply_method_return(message, "as", 0)
-          : sd_bus_reply_method_return(message, "as", 7, "body", "icon-static", "body-markup",
-                                       "body-hyperlinks", "body-images", "actions", "action-icons");
+      const auto &daemon = *static_cast<Daemon *>(data);
+      if (daemon.application_ == nullptr) return sd_bus_reply_method_return(message, "as", 0);
+      const int count = daemon.store_.available() ? 8 : 7;
+      return sd_bus_reply_method_return(message, "as", count, "body", "icon-static", "body-markup",
+          "body-hyperlinks", "body-images", "actions", "action-icons", "persistence");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetServerInformation", "", "ssss", [](sd_bus_message *message, void *, sd_bus_error *) {
       return sd_bus_reply_method_return(message, "ssss", "PlainrootDE Notifications",

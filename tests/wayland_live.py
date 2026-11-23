@@ -59,9 +59,9 @@ def count_pixels(geometry, color):
     return sum(rgb[i:i + 3] == color for i in range(0, len(rgb), 3))
 
 
-def colored_point(geometry, color):
+def pixel_center(geometry, match):
     width, rgb = pixels(geometry)
-    matches = [index // 3 for index in range(0, len(rgb), 3) if rgb[index:index + 3] == color]
+    matches = [index // 3 for index in range(0, len(rgb), 3) if match(rgb[index:index + 3])]
     if len(matches) < 50:
         return None
     x, y = map(int, geometry.split()[0].split(","))
@@ -80,7 +80,7 @@ def image_link_point(geometry):
     return origin_x + matching[0] % width + 12, origin_y + matching[0] // width - 10
 
 
-def action_signals(monitor_output, notification_id, key):
+def action_signals(monitor_output, notification_id, key, resident=False):
     signals = {}
     for signal in monitor_output.split("signal "):
         if f"uint32 {notification_id}\n" not in signal:
@@ -88,13 +88,17 @@ def action_signals(monitor_output, notification_id, key):
         match = re.search(r"destination=([^ ]+).*; member=(\w+)", signal)
         if match:
             signals[match[2]] = (match[1], signal)
-    assert list(signals) == ["ActivationToken", "ActionInvoked", "NotificationClosed"], signals
+    expected = ["ActivationToken", "ActionInvoked"]
+    if not resident:
+        expected.append("NotificationClosed")
+    assert list(signals) == expected, signals
     token_destination, token_signal = signals["ActivationToken"]
     action_destination, action_signal = signals["ActionInvoked"]
     assert token_destination == action_destination and action_destination.startswith(":"), signals
     assert re.search(r'string "[^"]+"', token_signal), token_signal
     assert f'string "{key}"' in action_signal, action_signal
-    assert signals["NotificationClosed"][1].endswith("uint32 2\n"), signals
+    if not resident:
+        assert signals["NotificationClosed"][1].endswith("uint32 2\n"), signals
 
 
 def main():
@@ -115,6 +119,7 @@ def main():
     write_icon(icon)
     write_icon(replacement_icon, replacement_color)
     rich_body, link_log, daemon_env = link_fixture(runtime, "popup")
+    daemon_env["XDG_STATE_HOME"] = str(Path(runtime) / "notification-popup-state")
     icon_theme = Path(runtime) / "notification-action-icons"
     actions_dir = icon_theme / "icons/hicolor/24x24/actions"
     actions_dir.mkdir(parents=True, exist_ok=True)
@@ -125,6 +130,7 @@ def main():
     write_icon(actions_dir / f"{action_key}.svg", ACTION_ICON_COLOR)
     daemon_env["XDG_DATA_DIRS"] = str(icon_theme) + ":" + os.environ.get(
         "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+    subprocess.run(["hyprctl", "dismissnotify"], check=True, stdout=subprocess.DEVNULL)
 
     def layers(monitor=output):
         levels = hypr("layers")[monitor["name"]]["levels"]
@@ -216,7 +222,7 @@ def main():
             wait_for(owns_name, "daemon did not acquire the session bus")
             assert call("GetCapabilities").stdout.strip() == (
                 "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images', "
-                "'actions', 'action-icons'],)")
+                "'actions', 'action-icons', 'persistence'],)")
             if sys.argv[3:] == ["--placement-only"]:
                 assert len(outputs) >= 2, "request a debug session with at least two outputs"
                 check_placement()
@@ -332,10 +338,11 @@ def main():
             call("CloseNotification", str(body_id))
             wait_for(lambda: not layer(), "replaced rich popup did not close")
 
-            for key, action, hints in (
-                ("default", "default=Open", ()),
-                ("open", "open=Open the file", ()),
-                (action_key, f"{action_key}=Open", ("--hint=boolean:action-icons:true",)),
+            for key, action, hints, resident in (
+                ("default", "default=Open", (), False),
+                ("open", "open=Open the file", (), False),
+                (action_key, f"{action_key}=Open", ("--hint=boolean:action-icons:true",), False),
+                ("default", "default=Keep", ("--hint=boolean:resident:true",), True),
             ):
                 with (subprocess.Popen(
                         ["dbus-monitor", "--session", "--monitor", f"type='signal',interface='{BUS}'"],
@@ -343,34 +350,54 @@ def main():
                     ) as wire):
                     try:
                         wait_for_output(wire, "member=NameAcquired")
-                        with subprocess.Popen(
-                            ["notify-send", "--print-id", "--expire-time=0", f"--action={action}",
-                             *hints, "Action fixture"], stdout=subprocess.PIPE, text=True,
-                        ) as sender:
+                        send = ([notifications / "plainroot-notification-action-fixture", "resident"]
+                                if resident else ["notify-send", "--print-id", "--expire-time=0",
+                                f"--action={action}", *hints, "Action fixture"])
+                        with subprocess.Popen(send, stdout=subprocess.PIPE, text=True) as sender:
                             try:
                                 popup = wait_for(layer, "action notification did not appear")
                                 geometry = f'{popup["x"]},{popup["y"]} {popup["w"]}x{popup["h"]}'
                                 if key == action_key:
-                                    x, y = wait_for(lambda: colored_point(geometry, ACTION_ICON_COLOR),
+                                    x, y = wait_for(lambda: pixel_center(
+                                        geometry, lambda rgb: rgb == ACTION_ICON_COLOR),
                                                     "named action icon did not render")
-                                else:
+                                elif key == "default":
                                     wait_for(lambda: card_color(popup, 8) == normal_color,
                                              "action card did not paint")
                                     x = popup["x"] + (popup["w"] - 72 if rtl else 72)
-                                    y = popup["y"] + (30 if key == "default" else popup["h"] - 34)
+                                    y = popup["y"] + 30
+                                else:
+                                    row_width = min(140, popup["w"] - 44)
+                                    row_start = popup["w"] - row_width - 22 if rtl else 22
+                                    row = (f'{popup["x"] + row_start},{popup["y"] + popup["h"] - 50} '
+                                           f'{row_width}x28')
+                                    x, y = wait_for(lambda: (
+                                        card_color(popup, 8) == normal_color and pixel_center(
+                                            row, lambda rgb: any(abs(a - b) > 60
+                                                                for a, b in zip(rgb, normal_color)))),
+                                        "text action label did not paint")
                                 subprocess.run([pointer, str(x), str(y), str(width), str(height)],
                                                check=True)
                                 response, _ = sender.communicate(timeout=5)
                                 id_text, selected_key = response.splitlines()
                                 assert selected_key == key and sender.returncode == 0, response
-                                wait_for(lambda: not layer(), "invoking the action did not close the popup")
+                                if resident:
+                                    time.sleep(1.6)
+                                    assert layer() and layer()["address"] == popup["address"], (
+                                        "resident action or original timeout closed the popup")
+                                else:
+                                    wait_for(lambda: not layer(),
+                                             "invoking the action did not close the popup")
                             finally:
                                 if sender.poll() is None:
                                     sender.terminate()
                     finally:
                         wire.terminate()
                     wire_output, _ = wire.communicate(timeout=4)
-                    action_signals(wire_output.decode(), int(id_text), key)
+                    action_signals(wire_output.decode(), int(id_text), key, resident)
+                    if resident:
+                        call("CloseNotification", id_text)
+                        wait_for(lambda: not layer(), "closing the resident action popup failed")
 
             check_placement()
 

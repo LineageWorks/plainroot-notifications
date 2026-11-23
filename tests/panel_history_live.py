@@ -79,8 +79,9 @@ def main():
                              "empty notification tab did not appear")
             badge_empty = badge_view()
 
+            daemon_env = dict(os.environ, XDG_STATE_HOME=str(Path(runtime) / "notification-history-state"))
             with subprocess.Popen([locale, language, notifications / "po",
-                                   notifications / "plainroot-notificationsd"]) as daemon:
+                                   notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
                 try:
                     wait_for(owns_name, "daemon did not start")
                     plain_id = send(800, "Missed notification", "Markup history sample",

@@ -21,7 +21,7 @@ def write_icon(path, color=ICON_COLOR):
         f'<rect width="24" height="16" fill="#{color.hex()}"/></svg>', encoding="utf-8")
 
 
-def check_icons(monitor, notifier, theme):
+def check_icons(notifier, theme):
     (theme / "24x24/apps").mkdir(parents=True)
     (theme / "index.theme").write_text(
         "[Icon Theme]\nName=Fixture\nDirectories=24x24/apps\n"
@@ -43,8 +43,7 @@ def check_icons(monitor, notifier, theme):
     ):
         reply = send(name)
         id = returned_id(reply) if reply.startswith("(") else int(reply)
-        wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
-        snapshot = history("Entries3")
+        snapshot = wait_for_history(id, "Entries3")
         assert re.search(fr"'{name}', '', (byte )?0x01, uint32 64, uint32 64, \[[^]]*0xf6, 0x0c, 0xa4, 0xff",
                          snapshot), snapshot[:500]
         dismiss_history(id)
@@ -56,8 +55,7 @@ def check_icons(monitor, notifier, theme):
         "{'image-path': <'" + icon.as_uri() + "'>, "
         "'image-data': <(1, 2, 4, false, 8, 3, [byte 1, 2, 3, 99, 4, 5, 6])>}",
         "50").stdout)
-    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
-    snapshot = history("Entries3")
+    snapshot = wait_for_history(id, "Entries3")
     assert re.search(r"'RGB icon', '', (byte )?0x01, uint32 1, uint32 2, \[(byte )?0x01, "
                      r"0x02, 0x03, 0xff, 0x04, 0x05, 0x06, 0xff\]", snapshot), snapshot
     dismiss_history(id)
@@ -65,15 +63,13 @@ def check_icons(monitor, notifier, theme):
     id = int(subprocess.check_output(
         [notifier, "--print-id", "--expire-time", "50", "--desktop-entry",
          "org.plainroot.Fixture", "Notifier fallback"], text=True))
-    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
-    assert "'org.plainroot.Fixture'" in history("Entries4")
+    assert "'org.plainroot.Fixture'" in wait_for_history(id, "Entries4")
     dismiss_history(id)
 
     id = returned_id(call(
         "Notify", "--", "Fixture application", "0", "", "Desktop fallback", "", "[]",
         "{'desktop-entry': <'org.plainroot.Fixture'>, 'category': <'im.received'>}", "50").stdout)
-    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
-    snapshot = history("Entries4")
+    snapshot = wait_for_history(id, "Entries4")
     assert re.search(
         r"'Desktop fallback', '', (byte )?0x01, uint32 64, uint32 64, "
         r"\[[^]]*0xf6, 0x0c, 0xa4, 0xff[^]]*\], 'Fixture application', "
@@ -83,8 +79,7 @@ def check_icons(monitor, notifier, theme):
     id = returned_id(call(
         "Notify", "--", "Fixture", "0", "nonexistent-fixture-icon", "Malformed icon", "", "[]",
         "{'image-data': <(900, 2, 4, false, 8, 3, [byte 1, 2, 3])>}", "50").stdout)
-    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
-    snapshot = history("Entries3")
+    snapshot = wait_for_history(id, "Entries3")
     assert re.search(r"'Malformed icon', '', (byte )?0x01, uint32 0, uint32 0, (@ay )?\[\]",
                      snapshot), snapshot
     dismiss_history(id)
@@ -111,6 +106,17 @@ def history(property_name="Entries"):
     return subprocess.check_output(
         ["gdbus", "call", "--session", "--dest", BUS, "--object-path", PATH,
          "--method", "org.freedesktop.DBus.Properties.Get", HISTORY, property_name], text=True)
+
+
+def wait_for_history(id, property_name="Entries"):
+    deadline = time.monotonic() + 4
+    pattern = re.compile(fr"\((uint32 )?{id},")
+    while time.monotonic() < deadline:
+        snapshot = history(property_name)
+        if pattern.search(snapshot):
+            return snapshot
+        time.sleep(0.025)
+    raise AssertionError(f"notification {id} was not retained")
 
 
 def dismiss_history(id):
@@ -145,17 +151,23 @@ def wait_for_output(monitor, fragment):
             received += chunk
 
 
+def wait_for_owner(service):
+    for _ in range(80):
+        if owns_name():
+            return
+        assert service.poll() is None
+        time.sleep(0.05)
+    raise AssertionError("notification daemon did not acquire its bus name")
+
+
 def main():
     daemon, notifier, *ctl = sys.argv[1:]
     with (tempfile.TemporaryDirectory() as data_home,
           subprocess.Popen([daemon, "--headless"],
-                           env=dict(os.environ, XDG_DATA_HOME=data_home)) as service):
+                           env=dict(os.environ, XDG_DATA_HOME=data_home,
+                                    XDG_STATE_HOME=data_home)) as service):
         try:
-            for i in range(80):
-                if owns_name():
-                    break
-                assert service.poll() is None
-                time.sleep(0.05)
+            wait_for_owner(service)
             assert subprocess.run([notifier, ""], capture_output=True).returncode == 2
             info = call("GetServerInformation")
             assert "PlainrootDE Notifications" in info.stdout and "'1.3'" in info.stdout
@@ -190,19 +202,19 @@ def main():
                         [notifier, "--print-id", "--expire-time", "50", "Expires", "Retained body"],
                         text=True))
                     assert expired > notification
-                    wait_for_output(monitor, f"NotificationClosed (uint32 {expired}, uint32 1)")
-                    assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
+                    assert wait_for_history(expired).strip() == (
+                        f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)")
                     next_expired = int(subprocess.check_output(
                         [notifier, "--print-id", "--expire-time", "50", "--urgency", "low",
                          "Expires next"], text=True))
-                    wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 1)")
-                    assert history().strip() == (
+                    assert wait_for_history(next_expired).strip() == (
                         f"(<[(uint32 {next_expired}, 'Expires next', ''), "
                         f"({expired}, 'Expires', 'Retained body')]>,)")
                     snapshot = history("Entries2")
                     assert re.search(r"'Expires next', '', (byte )?0x00\)", snapshot), snapshot
                     assert re.search(r"'Expires', 'Retained body', (byte )?0x01\)", snapshot), snapshot
                     dismiss_history(next_expired)
+                    wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 2)")
                     dismiss_history(next_expired)
                     dismiss_history(direct)
                     assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
@@ -212,7 +224,7 @@ def main():
                         "[]", "{'transient': <true>}", "50").stdout)
                     wait_for_output(monitor, f"NotificationClosed (uint32 {transient}, uint32 1)")
                     assert "Transient" not in history()
-                    check_icons(monitor, notifier, Path(data_home) / "icons/hicolor")
+                    check_icons(notifier, Path(data_home) / "icons/hicolor")
 
                     if ctl:
                         import json
@@ -231,8 +243,33 @@ def main():
                             [ctl[0], "--json", "notify", "send", "--desktop-entry",
                              "org.plainroot.Fixture", "--expire-time", "50", "From ctl"], text=True)
                         ctl_id = json.loads(result)["id"]
-                        wait_for_output(monitor, f"NotificationClosed (uint32 {ctl_id}, uint32 1)")
-                        assert "'org.plainroot.Fixture'" in history("Entries4")
+                        assert "'org.plainroot.Fixture'" in wait_for_history(ctl_id, "Entries4")
+
+                    restored = int(subprocess.check_output(
+                        [notifier, "--print-id", "--expire-time", "0", "Recover on restart"], text=True))
+                    service.terminate()
+                    assert service.wait(timeout=4) == 0
+                    with subprocess.Popen([daemon, "--headless"], env=dict(
+                        os.environ, XDG_DATA_HOME=data_home, XDG_STATE_HOME=data_home,
+                    )) as restarted:
+                        try:
+                            wait_for_owner(restarted)
+                            assert "Recover on restart" in wait_for_history(restored)
+                            assert "Transient" not in history()
+                            replacement = int(subprocess.check_output(
+                                [notifier, "--replace-id", str(restored), "--print-id",
+                                 "--expire-time", "50", "Replaced after restart"], text=True))
+                            assert replacement == restored
+                            assert "Replaced after restart" in wait_for_history(restored)
+                            call("CloseNotification", str(restored))
+                            wait_for_output(monitor, f"NotificationClosed (uint32 {restored}, uint32 3)")
+                            assert "Replaced after restart" not in history()
+                            later = int(subprocess.check_output(
+                                [notifier, "--print-id", "Later notification"], text=True))
+                            assert later > restored
+                        finally:
+                            restarted.terminate()
+                    assert restarted.returncode == 0
                 finally:
                     monitor.terminate()
         finally:

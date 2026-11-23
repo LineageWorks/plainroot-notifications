@@ -23,11 +23,14 @@ open for explicit dismissal. The active queue is limited to 64 entries.
 Once an older entry becomes visible again, any timeout already started still
 applies.
 
-The panel's Notifications tab shows up to 64 notifications that expired
-without a click or scroll, newest first. Dismissed, withdrawn, and transient
-notifications stay out of this list. The daemon keeps this history in memory
-for its lifetime and exposes it, including urgency and per-entry dismissal,
-through the typed notification client.
+The panel's Notifications tab shows missed notifications newest first.
+When an unacknowledged popup times out, its notification moves to history
+and keeps its ID. The sender can replace it or recall it with
+`CloseNotification`. Dismissing it from the panel closes the ID. Unacknowledged
+notifications survive daemon restarts, and the daemon retains up to 64 across
+popups and history. Transient notifications bypass persistent storage and
+close on expiry. The database is stored under
+`$XDG_STATE_HOME/plainroot/notifications/`, with `~/.local/state` as the fallback.
 
 Popups and missed notifications show the supplied icon when it can be
 resolved. Use a local file URI, an absolute file path, or a PNG or SVG icon

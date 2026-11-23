@@ -8,6 +8,7 @@ project(
 )
 
 systemd_dep = dependency('libsystemd')
+sqlite_dep = dependency('sqlite3')
 glib_dep = dependency('glib-2.0', version: '>= 2.66')
 gio_dep = dependency('gio-2.0', version: '>= 2.66')
 gio_unix_dep = dependency('gio-unix-2.0', version: '>= 2.66')
@@ -54,9 +55,10 @@ import('pkgconfig').generate(notification_ui,
 )
 
 daemon = executable(
-  'plainroot-notificationsd', ['src/bus_watch.c', 'src/daemon.cpp', 'src/icon.cpp', 'src/popup.cpp'],
+  'plainroot-notificationsd',
+  ['src/bus_watch.c', 'src/daemon.cpp', 'src/icon.cpp', 'src/popup.cpp', 'src/retention.cpp'],
   include_directories: headers,
-  dependencies: [systemd_dep, glib_dep, gio_unix_dep, toolkit_dep, ui_dep, i18n_dep, image_dep],
+  dependencies: [systemd_dep, sqlite_dep, glib_dep, gio_unix_dep, toolkit_dep, ui_dep, i18n_dep, image_dep],
   link_with: [client, notification_ui],
   cpp_args: ['-DPLAINROOT_NOTIFICATIONS_VERSION="@0@"'.format(meson.project_version())],
   install: true,
@@ -93,3 +95,6 @@ test('freedesktop notification protocol and notifier',
 markup_test = executable('plainroot-notification-markup-test', 'tests/markup_test.cpp',
                          include_directories: headers, link_with: client)
 test('notification markup and plain text fallback', markup_test)
+
+executable('plainroot-notification-action-fixture', 'tests/action_fixture.c',
+           dependencies: systemd_dep)
