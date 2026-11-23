@@ -1,5 +1,7 @@
 #pragma once
 
+#include "sound.hpp"
+
 #include <plainroot/toolkit/toolkit.h>
 #include <plainroot/notifications/ui.h>
 
@@ -51,6 +53,7 @@ struct Notification {
   std::string application;
   std::string desktop_entry;
   std::string category;
+  SoundHint sound;
   uint8_t urgency = 1;
   int32_t timeout_ms = -1;
   bool shown = false;

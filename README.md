@@ -98,6 +98,14 @@ keeps the popup within its bounds, and uses the normal stack when the
 requested position is occupied. A lone coordinate leaves placement unchanged.
 [Standard notification hints](https://specifications.freedesktop.org/notification/latest/hints.html)
 
+## Sound
+
+The daemon advertises `sound` when it opens the desktop audio backend.
+`sound-file` plays an absolute local file. `sound-name` looks up an event
+in the desktop sound theme, including as a fallback if the file is unavailable.
+`suppress-sound` takes precedence over both. Closing, replacing, or timing out
+a popup cancels its current sound.
+
 ## Workspace development
 
 See the [freedesktop coverage plan](SPEC-COVERAGE.md) for the remaining

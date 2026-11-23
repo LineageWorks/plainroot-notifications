@@ -189,7 +189,21 @@ argument_monitor=$!
 Use `kill "$signal_monitor"` or `kill "$argument_monitor"` after the
 monitoring checks, then exit the staged shell.
 
-## 4. Release checks
+## 4. Verify notification sounds
+
+Run the sound fixture in a private Wayland session with `pulseaudio` and
+`pactl`. It starts a separate PulseAudio server with a silent null sink.
+
+```sh
+PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
+  PLAINROOT_DEBUG_EXIT_SESSION_ON_APP_EXIT=1 just debug-session --phone -- \
+  python3 -B plainroot-notifications/tests/sound_live.py build
+```
+
+The fixture checks file and named sound playback, fallback, suppression,
+and cancellation when a notification closes.
+
+## 5. Release checks
 
 - Send while another application has keyboard focus. Confirm it keeps
   receiving input while the popup is visible. Change the appearance theme

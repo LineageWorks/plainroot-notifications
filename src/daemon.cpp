@@ -85,9 +85,12 @@ struct Hints {
   bool transient = false;
   bool action_icons = false;
   bool resident = false;
+  bool suppress_sound = false;
   const char *image_path = nullptr;
   const char *desktop_entry = "";
   const char *category = "";
+  const char *sound_file = "";
+  const char *sound_name = "";
   std::optional<int32_t> x, y;
   RawIcon image_data;
   RawIcon legacy_icon_data;
@@ -109,7 +112,7 @@ int read_hints(sd_bus_message *message, Hints &hints) {
         return status < 0 ? status : -EBADMSG;
     } else if (std::strcmp(contents, "b") == 0 &&
                (std::strcmp(key, "transient") == 0 || std::strcmp(key, "action-icons") == 0 ||
-                std::strcmp(key, "resident") == 0)) {
+                std::strcmp(key, "resident") == 0 || std::strcmp(key, "suppress-sound") == 0)) {
       int value = 0;
       if ((status = sd_bus_message_enter_container(message, 'v', "b")) <= 0 ||
           (status = sd_bus_message_read(message, "b", &value)) <= 0 ||
@@ -117,10 +120,12 @@ int read_hints(sd_bus_message *message, Hints &hints) {
         return status < 0 ? status : -EBADMSG;
       if (std::strcmp(key, "transient") == 0) hints.transient = value != 0;
       else if (std::strcmp(key, "action-icons") == 0) hints.action_icons = value != 0;
-      else hints.resident = value != 0;
+      else if (std::strcmp(key, "resident") == 0) hints.resident = value != 0;
+      else hints.suppress_sound = value != 0;
     } else if (std::strcmp(contents, "s") == 0 &&
                (std::strcmp(key, "image-path") == 0 || std::strcmp(key, "image_path") == 0 ||
-                std::strcmp(key, "desktop-entry") == 0 || std::strcmp(key, "category") == 0)) {
+                std::strcmp(key, "desktop-entry") == 0 || std::strcmp(key, "category") == 0 ||
+                std::strcmp(key, "sound-file") == 0 || std::strcmp(key, "sound-name") == 0)) {
       const char *value = nullptr;
       if ((status = sd_bus_message_enter_container(message, 'v', "s")) <= 0 ||
           (status = sd_bus_message_read(message, "s", &value)) <= 0 ||
@@ -130,6 +135,10 @@ int read_hints(sd_bus_message *message, Hints &hints) {
         if (std::strlen(value) <= 256) hints.desktop_entry = value;
       } else if (std::strcmp(key, "category") == 0) {
         if (std::strlen(value) <= 128) hints.category = value;
+      } else if (std::strcmp(key, "sound-file") == 0) {
+        if (std::strlen(value) <= 4096) hints.sound_file = value;
+      } else if (std::strcmp(key, "sound-name") == 0) {
+        if (std::strlen(value) <= 256) hints.sound_name = value;
       } else {
         hints.image_path = value;
       }
@@ -219,6 +228,7 @@ class Daemon {
     } catch (const std::bad_alloc &) {
       return -ENOMEM;
     }
+    if (application_ != nullptr) sound_.initialize();
     watch_ = notification_bus_watch_attach(bus_, [](gpointer data) -> gboolean {
       auto &daemon = *static_cast<Daemon *>(data);
       for (unsigned i = 0; i < 32; ++i) {
@@ -286,6 +296,7 @@ class Daemon {
 
   void erase_active(std::list<Notification>::iterator entry) {
     cancel_invocation(entry->id);
+    sound_.cancel(entry->id);
     notifications_.erase(entry);
     refresh_later();
   }
@@ -326,6 +337,7 @@ class Daemon {
   void shown(uint32_t id) {
     const auto entry = find(id);
     if (entry == notifications_.end() || entry->shown) return;
+    sound_.play(id, entry->sound);
     entry->start_timeout();
     schedule_expiry();
   }
@@ -492,6 +504,7 @@ class Daemon {
         history_changed = true;
       }
       if (complete || !store_.available()) closed(id, 1);
+      sound_.cancel(id);
     }
     if (history_changed) {
       while (history_.size() > PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1)
@@ -561,6 +574,7 @@ class Daemon {
                           .actions = std::move(actions), .sender = sd_bus_message_get_sender(message),
                           .application = application, .desktop_entry = hints.desktop_entry,
                           .category = hints.category,
+                          .sound = {hints.sound_file, hints.sound_name, hints.suppress_sound},
                           .urgency = hints.urgency, .timeout_ms = timeout,
                           .transient = hints.transient, .action_icons = hints.action_icons,
                           .resident = hints.resident, .placement = std::nullopt,
@@ -579,6 +593,7 @@ class Daemon {
         if (daemon.store_.available() && !daemon.store_.write(sequence, notice))
           return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
         daemon.cancel_invocation(id);
+        daemon.sound_.cancel(id);
         if (from_history) {
           *missed = std::move(notice);
           daemon.notifications_.splice(daemon.notifications_.begin(), daemon.history_, missed);
@@ -604,6 +619,27 @@ class Daemon {
     return sd_bus_reply_method_return(message, "");
   }
 
+  static int capabilities(sd_bus_message *message, void *data, sd_bus_error *) {
+    const auto &daemon = *static_cast<Daemon *>(data);
+    if (daemon.application_ == nullptr) return sd_bus_reply_method_return(message, "as", 0);
+    const std::array capabilities{"body", "icon-static", "body-markup", "body-hyperlinks",
+        "body-images", "actions", "action-icons",
+        daemon.store_.available() ? "persistence" : nullptr,
+        daemon.sound_.available() ? "sound" : nullptr};
+    sd_bus_message *raw = nullptr;
+    int status = sd_bus_message_new_method_return(message, &raw);
+    const std::unique_ptr<sd_bus_message, decltype(&sd_bus_message_unref)>
+        reply(raw, sd_bus_message_unref);
+    if (status < 0 || (status = sd_bus_message_open_container(reply.get(), 'a', "s")) < 0)
+      return status;
+    for (const auto *capability : capabilities)
+      if (capability != nullptr &&
+          (status = sd_bus_message_append_basic(reply.get(), 's', capability)) < 0)
+        return status;
+    status = sd_bus_message_close_container(reply.get());
+    return status < 0 ? status : sd_bus_send(daemon.bus_, reply.get(), nullptr);
+  }
+
   static const sd_bus_vtable vtable_[];
   static const sd_bus_vtable history_vtable_[];
   plainroot_toolkit_application *application_;
@@ -617,6 +653,7 @@ class Daemon {
   std::list<Notification> history_;
   std::list<Invocation> invocations_;
   NotificationStore store_;
+  NotificationSound sound_;
   guint refresh_source_ = 0, expiry_source_ = 0, interrupt_ = 0, terminate_ = 0;
   uint32_t next_id_ = 0;
   bool failed_ = false;
@@ -626,13 +663,7 @@ const sd_bus_vtable Daemon::vtable_[]{
     SD_BUS_VTABLE_START(0),
     SD_BUS_METHOD("Notify", NOTIFICATIONS_REQUEST, "u", notify, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("CloseNotification", "u", "", close_request, SD_BUS_VTABLE_UNPRIVILEGED),
-    SD_BUS_METHOD("GetCapabilities", "", "as", [](sd_bus_message *message, void *data, sd_bus_error *) {
-      const auto &daemon = *static_cast<Daemon *>(data);
-      if (daemon.application_ == nullptr) return sd_bus_reply_method_return(message, "as", 0);
-      const int count = daemon.store_.available() ? 8 : 7;
-      return sd_bus_reply_method_return(message, "as", count, "body", "icon-static", "body-markup",
-          "body-hyperlinks", "body-images", "actions", "action-icons", "persistence");
-    }, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD("GetCapabilities", "", "as", capabilities, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetServerInformation", "", "ssss", [](sd_bus_message *message, void *, sd_bus_error *) {
       return sd_bus_reply_method_return(message, "ssss", "PlainrootDE Notifications",
           "Lineage Works", PLAINROOT_NOTIFICATIONS_VERSION, "1.3");

@@ -28,7 +28,7 @@ protocol test fixtures.
    daemon restart, transient entries, and action delivery at each state.
    Persisted IDs can be restored, replaced, or withdrawn. Add panel controls
    for invoking actions on retained notifications whose sender is still active.
-5. **Sound.** Integrate notification playback for `sound-file` and
+5. **Sound (delivered).** Integrate notification playback for `sound-file` and
    `sound-name`, with `suppress-sound` taking precedence. Verify themed sound
    lookup and playback lifecycle before advertising `sound`.
 6. **Icon frames and interoperability.** Audit icon and image precedence and

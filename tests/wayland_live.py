@@ -1,6 +1,7 @@
 """Exercise notification popups in a private Plainroot debug session."""
 
 import json
+from ast import literal_eval
 from math import prod
 import os
 from pathlib import Path
@@ -220,9 +221,11 @@ def main():
                            notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
-            assert call("GetCapabilities").stdout.strip() == (
-                "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images', "
-                "'actions', 'action-icons', 'persistence'],)")
+            capabilities, = literal_eval(call("GetCapabilities").stdout.strip())
+            assert set(capabilities) - {"sound"} == {
+                "body", "icon-static", "body-markup", "body-hyperlinks", "body-images",
+                "actions", "action-icons", "persistence",
+            }, capabilities
             if sys.argv[3:] == ["--placement-only"]:
                 assert len(outputs) >= 2, "request a debug session with at least two outputs"
                 check_placement()
