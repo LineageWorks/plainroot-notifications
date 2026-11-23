@@ -15,12 +15,18 @@
 namespace plainroot::notifications {
 
 inline constexpr const char *domain = "plainroot-notifications";
+inline constexpr size_t maximum_actions = 32;
 const char *tr(const char *text);
 
 struct Icon {
   uint32_t width;
   uint32_t height;
   std::vector<uint8_t> rgba;
+};
+
+struct Action {
+  std::string key;
+  std::string label;
 };
 
 std::shared_ptr<const Icon> load_icon(const char *source);
@@ -34,11 +40,15 @@ struct Notification {
   std::string summary;
   std::string body;
   std::shared_ptr<const Icon> icon;
+  std::vector<Action> actions;
+  std::string sender;
   uint8_t urgency = 1;
   int32_t timeout_ms = -1;
   bool shown = false;
   bool interacted = false;
   bool transient = false;
+  bool action_icons = false;
+  bool resident = false;
   std::optional<Clock::time_point> deadline;
 
   void start_timeout();
@@ -47,10 +57,11 @@ struct Notification {
 class Popup {
  public:
   using Callback = void (*)(void *, uint32_t);
+  using ActionCallback = void (*)(void *, uint32_t, const char *, plainroot_toolkit_window *);
 
   Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
         uint32_t id, Callback dismiss,
-        Callback shown, Callback interact, void *data);
+        Callback shown, Callback interact, ActionCallback action, void *data);
   ~Popup();
   Popup(const Popup &) = delete;
   Popup &operator=(const Popup &) = delete;
@@ -70,11 +81,23 @@ class Popup {
     bool operator==(const Bounds &) const = default;
   };
 
+  struct ActionButton {
+    Popup *popup;
+    std::string key;
+    plainroot_ui_widget *widget = nullptr;
+    std::shared_ptr<const Icon> icon;
+    bool uploaded = false;
+  };
+
   bool create(uint64_t output_id);
   uint32_t measure_height(bool has_body);
   bool resize();
   bool build_content(const char *language);
   bool set_content(const Notification &notification, bool &has_body);
+  bool set_actions(const Notification &notification);
+  void update_action_icons();
+  static plainroot_ui_result_v1 observe_pointer(
+      void *data, plainroot_ui_widget *, const plainroot_ui_event_v1 *event, uint8_t *);
   bool render_body();
   void update_keyboard();
   void update_icon();
@@ -84,6 +107,7 @@ class Popup {
   Callback dismiss_;
   Callback shown_;
   Callback interact_;
+  ActionCallback action_;
   void *data_;
   plainroot_toolkit_window *window_ = nullptr;
   plainroot_ui_context *context_ = nullptr;
@@ -91,7 +115,10 @@ class Popup {
   plainroot_ui_widget *icon_slot_ = nullptr;
   plainroot_ui_widget *icon_widget_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
+  plainroot_ui_widget *default_action_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
+  plainroot_ui_widget *details_ = nullptr;
+  plainroot_ui_widget *actions_ = nullptr;
   plainroot_ui_widget *scroll_ = nullptr;
   Bounds bounds_;
   Bounds requested_bounds_;
@@ -101,19 +128,23 @@ class Popup {
   std::unique_ptr<plainroot_notification_body, decltype(&plainroot_notification_body_destroy)>
       body_model_{nullptr, plainroot_notification_body_destroy};
   std::array<plainroot_render_image_id, PLAINROOT_NOTIFICATION_BODY_IMAGE_LIMIT_V1> body_textures_{};
+  std::array<plainroot_render_image_id, maximum_actions> action_textures_{};
   uint32_t body_color_ = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
   plainroot_render_image_id texture_ = 0;
   bool icon_dirty_ = false;
   bool ready_ = false;
   bool keyboard_enabled_ = false;
   bool keyboard_armed_ = false;
+  bool default_action_enabled_ = false;
   bool content_changed_ = false;
+  std::vector<ActionButton> action_buttons_;
 };
 
 class PopupStack {
  public:
   PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
-             Popup::Callback shown, Popup::Callback interact, void *data);
+             Popup::Callback shown, Popup::Callback interact, Popup::ActionCallback action,
+             void *data);
   ~PopupStack();
   void refresh(const std::list<Notification> &notifications);
 
@@ -122,6 +153,7 @@ class PopupStack {
   Popup::Callback dismiss_;
   Popup::Callback shown_;
   Popup::Callback interact_;
+  Popup::ActionCallback action_;
   void *data_;
   std::unique_ptr<plainroot_toolkit_font_set, decltype(&plainroot_toolkit_font_set_destroy)>
       fonts_{nullptr, plainroot_toolkit_font_set_destroy};

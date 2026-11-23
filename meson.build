@@ -1,6 +1,6 @@
 project(
   'plainroot-notifications', 'c', 'cpp',
-  version: '0.6.0',
+  version: '0.6.1',
   license: 'GPL-3.0-or-later',
   license_files: ['LICENSE'],
   meson_version: '>= 1.3.0',
@@ -10,7 +10,7 @@ project(
 systemd_dep = dependency('libsystemd')
 glib_dep = dependency('glib-2.0', version: '>= 2.66')
 gio_dep = dependency('gio-2.0', version: '>= 2.66')
-toolkit_dep = dependency('plainroot-toolkit', version: '>= 0.22.14')
+toolkit_dep = dependency('plainroot-toolkit', version: '>= 0.22.15')
 ui_dep = dependency('plainroot-ui', version: '>= 0.34.9')
 i18n_dep = dependency('plainroot-i18n')
 image_dep = dependency('plainroot-image')

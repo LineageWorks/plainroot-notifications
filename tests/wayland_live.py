@@ -4,13 +4,15 @@ import json
 from math import prod
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
-from protocol import ICON_COLOR, call, owns_name, write_icon
+from protocol import BUS, ICON_COLOR, call, owns_name, wait_for_output, write_icon
 
 BODY_IMAGE_COLOR = bytes((12, 231, 122))
+ACTION_ICON_COLOR = bytes((170, 42, 235))
 LINK_URI = "https://example.test/notice?a=1&b=2"
 
 
@@ -57,6 +59,16 @@ def count_pixels(geometry, color):
     return sum(rgb[i:i + 3] == color for i in range(0, len(rgb), 3))
 
 
+def colored_point(geometry, color):
+    width, rgb = pixels(geometry)
+    matches = [index // 3 for index in range(0, len(rgb), 3) if rgb[index:index + 3] == color]
+    if len(matches) < 50:
+        return None
+    x, y = map(int, geometry.split()[0].split(","))
+    return x + sum(index % width for index in matches) // len(matches), \
+        y + sum(index // width for index in matches) // len(matches)
+
+
 def image_link_point(geometry):
     # The fixture image starts on the line below the link, at the same
     # leading edge. Find its actual origin after compositor transitions.
@@ -66,6 +78,23 @@ def image_link_point(geometry):
         return None
     origin_x, origin_y = map(int, geometry.split()[0].split(","))
     return origin_x + matching[0] % width + 12, origin_y + matching[0] // width - 10
+
+
+def action_signals(monitor_output, notification_id, key):
+    signals = {}
+    for signal in monitor_output.split("signal "):
+        if f"uint32 {notification_id}\n" not in signal:
+            continue
+        match = re.search(r"destination=([^ ]+).*; member=(\w+)", signal)
+        if match:
+            signals[match[2]] = (match[1], signal)
+    assert list(signals) == ["ActivationToken", "ActionInvoked", "NotificationClosed"], signals
+    token_destination, token_signal = signals["ActivationToken"]
+    action_destination, action_signal = signals["ActionInvoked"]
+    assert token_destination == action_destination and action_destination.startswith(":"), signals
+    assert re.search(r'string "[^"]+"', token_signal), token_signal
+    assert f'string "{key}"' in action_signal, action_signal
+    assert signals["NotificationClosed"][1].endswith("uint32 2\n"), signals
 
 
 def main():
@@ -85,6 +114,16 @@ def main():
     write_icon(icon)
     write_icon(replacement_icon, replacement_color)
     rich_body, link_log, daemon_env = link_fixture(runtime, "popup")
+    icon_theme = Path(runtime) / "notification-action-icons"
+    actions_dir = icon_theme / "icons/hicolor/24x24/actions"
+    actions_dir.mkdir(parents=True, exist_ok=True)
+    (actions_dir.parent.parent / "index.theme").write_text(
+        "[Icon Theme]\nName=Fixture\nDirectories=24x24/actions\n"
+        "[24x24/actions]\nSize=24\nType=Fixed\n", encoding="utf-8")
+    action_key = "plainroot-test-notification-action"
+    write_icon(actions_dir / f"{action_key}.svg", ACTION_ICON_COLOR)
+    daemon_env["XDG_DATA_DIRS"] = str(icon_theme) + ":" + os.environ.get(
+        "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
 
     def layers():
         levels = hypr("layers")[output["name"]]["levels"]
@@ -144,7 +183,8 @@ def main():
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
             assert call("GetCapabilities").stdout.strip() == (
-                "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images'],)")
+                "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images', "
+                "'actions', 'action-icons'],)")
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
@@ -255,6 +295,46 @@ def main():
                      "replacing the body did not remove its image")
             call("CloseNotification", str(body_id))
             wait_for(lambda: not layer(), "replaced rich popup did not close")
+
+            for key, action, hints in (
+                ("default", "default=Open", ()),
+                ("open", "open=Open the file", ()),
+                (action_key, f"{action_key}=Open", ("--hint=boolean:action-icons:true",)),
+            ):
+                with (subprocess.Popen(
+                        ["dbus-monitor", "--session", "--monitor", f"type='signal',interface='{BUS}'"],
+                        stdout=subprocess.PIPE,
+                    ) as wire):
+                    try:
+                        wait_for_output(wire, "member=NameAcquired")
+                        with subprocess.Popen(
+                            ["notify-send", "--print-id", "--expire-time=0", f"--action={action}",
+                             *hints, "Action fixture"], stdout=subprocess.PIPE, text=True,
+                        ) as sender:
+                            try:
+                                popup = wait_for(layer, "action notification did not appear")
+                                geometry = f'{popup["x"]},{popup["y"]} {popup["w"]}x{popup["h"]}'
+                                if key == action_key:
+                                    x, y = wait_for(lambda: colored_point(geometry, ACTION_ICON_COLOR),
+                                                    "named action icon did not render")
+                                else:
+                                    wait_for(lambda: card_color(popup, 8) == normal_color,
+                                             "action card did not paint")
+                                    x = popup["x"] + (popup["w"] - 72 if rtl else 72)
+                                    y = popup["y"] + (30 if key == "default" else popup["h"] - 34)
+                                subprocess.run([pointer, str(x), str(y), str(width), str(height)],
+                                               check=True)
+                                response, _ = sender.communicate(timeout=5)
+                                id_text, selected_key = response.splitlines()
+                                assert selected_key == key and sender.returncode == 0, response
+                                wait_for(lambda: not layer(), "invoking the action did not close the popup")
+                            finally:
+                                if sender.poll() is None:
+                                    sender.terminate()
+                    finally:
+                        wire.terminate()
+                    wire_output, _ = wire.communicate(timeout=4)
+                    action_signals(wire_output.decode(), int(id_text), key)
 
             stack_body = body if height < 450 else "Long body for the notification stack. " * 40
             popup_height = short["h"] if height < 450 else original["h"]

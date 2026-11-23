@@ -15,7 +15,8 @@ low-urgency notifications use its info colors. Popups form one column with
 the newest at the top. The stack budgets for the desktop panel and a bottom
 margin. Older entries that exceed the available height are hidden and
 return if space opens before they expire. Replacing an active
-notification preserves its ID and place in the order. Each close icon
+notification preserves its ID and place in the order. An unknown replacement
+ID returns a D-Bus error. Each close icon
 dismisses its own notification. A negative-one timeout uses the
 urgency-specific default, zero keeps it open, and critical notifications stay
 open for explicit dismissal. The active queue is limited to 64 entries.
@@ -32,7 +33,16 @@ Popups and missed notifications show the supplied icon when it can be
 resolved. Use a local file URI, an absolute file path, or a PNG or SVG icon
 name from Adwaita, hicolor, or the XDG icon directories. The daemon also
 accepts static images through the freedesktop `image-data` and `image-path`
-hints. Actions and sounds are future work.
+hints.
+
+Actions appear as buttons below the body. A `default` action makes the
+heading activatable. With the `action-icons` hint, a named theme icon can
+replace a button's visible label while retaining the label for accessibility.
+The daemon sends `ActionInvoked` to the sender's D-Bus connection. It closes
+the popup after invocation unless the notification is resident. On a
+compositor that provides activation tokens, `ActivationToken` arrives
+before `ActionInvoked`. For example,
+`notify-send --action='open=Open' 'Backup complete'` waits for the choice.
 
 The body supports bold, italic, underline, links, and local inline images using the XML-based
 [notification markup subset](https://specifications.freedesktop.org/notification/latest/markup.html).

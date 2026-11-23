@@ -7,12 +7,12 @@ protocol test fixtures.
 
 ## Delivery order
 
-1. **Body content.** Complete `body-hyperlinks` and `body-images` on top of
+1. **Body content (delivered).** Complete `body-hyperlinks` and `body-images` on top of
    existing `body` and `body-markup`. Use the system URI handler on explicit
    activation and show local body images at up to 200 × 100 logical units.
    Test nested emphasis, keyboard activation, RTL, unavailable local images,
    replacement, and the history view.
-2. **Protocol and actions.** Verify the standard methods and close reasons
+2. **Protocol and actions (delivered).** Verify the standard methods and close reasons
    against the spec, including unknown replacement IDs, expiry, and replacement
    of the entire payload. Add `actions`, default activation, `action-icons`,
    and `ActionInvoked`. Add `ActivationToken` when the compositor can issue

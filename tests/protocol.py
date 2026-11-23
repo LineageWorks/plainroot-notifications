@@ -159,6 +159,9 @@ def main():
                     subprocess.run([notifier, "--close", str(notification)], check=True)
                     wait_for_output(monitor, f"NotificationClosed (uint32 {notification}, uint32 3)")
                     assert call("CloseNotification", str(notification), check=False).returncode != 0
+                    for unknown_id in (notification, notification + 1000):
+                        assert call("Notify", "--", "Fixture", str(unknown_id), "", "Stale", "",
+                                    "[]", "{}", "0", check=False).returncode != 0
 
                     expired = int(subprocess.check_output(
                         [notifier, "--print-id", "--expire-time", "50", "Expires", "Retained body"],

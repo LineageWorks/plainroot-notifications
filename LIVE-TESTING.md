@@ -1,7 +1,7 @@
 # PlainrootDE notification live test plans
 
 Run the commands from the `plainroot-desktop` root. Build once with
-`just build`. The nested Wayland tests use a Hyprland host, `grim`, and the
+`just build`. The nested Wayland tests use a Hyprland host, `grim`, `notify-send`, and the
 workspace's virtual pointer fixture. The staged checks use `gdbus` and
 `notify-send`. Work in a private session so the host notification server
 keeps its own bus name.
@@ -95,6 +95,9 @@ It also checks that the daemon advertises body markup and that bold, italic,
 and underline change the rendered body without replacing the popup surface.
 The body-content fixtures use a local image and a test URI handler to check
 inline rendering, replacement, and the exact URI opened on explicit activation.
+An independent `notify-send` client checks default, text, and theme icon
+actions. The D-Bus monitor verifies the activation token and action signal
+reach the same client before the notification closes.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and

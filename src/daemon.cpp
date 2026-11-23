@@ -36,6 +36,25 @@ namespace {
 constexpr size_t maximum_active = 64;
 constexpr size_t maximum_body_bytes = 16384;
 
+int read_actions(sd_bus_message *message, std::vector<Action> &actions) {
+  int status = sd_bus_message_enter_container(message, 'a', "s");
+  if (status <= 0) return status < 0 ? status : -EBADMSG;
+  const char *key = nullptr;
+  while ((status = sd_bus_message_read(message, "s", &key)) > 0) {
+    const char *label = nullptr;
+    status = sd_bus_message_read(message, "s", &label);
+    if (status < 0) return status;
+    if (status == 0) break;
+    if (actions.size() == maximum_actions || *key == '\0' || std::strlen(key) > 256 ||
+        std::strlen(label) > 256 ||
+        (*label == '\0' && std::strcmp(key, "default") != 0))
+      continue;
+    if (std::ranges::find(actions, key, &Action::key) != actions.end()) continue;
+    actions.push_back({key, label});
+  }
+  return status < 0 ? status : sd_bus_message_exit_container(message);
+}
+
 struct RawIcon {
   const uint8_t *pixels = nullptr;
   int32_t width = 0, height = 0, stride = 0, channels = 0;
@@ -63,6 +82,8 @@ int read_raw_icon(sd_bus_message *message, RawIcon &icon) {
 struct Hints {
   uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
   bool transient = false;
+  bool action_icons = false;
+  bool resident = false;
   const char *image_path = nullptr;
   RawIcon image_data;
   RawIcon legacy_icon_data;
@@ -82,13 +103,17 @@ int read_hints(sd_bus_message *message, Hints &hints) {
           (status = sd_bus_message_read(message, "y", &hints.urgency)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
-    } else if (std::strcmp(key, "transient") == 0 && std::strcmp(contents, "b") == 0) {
+    } else if (std::strcmp(contents, "b") == 0 &&
+               (std::strcmp(key, "transient") == 0 || std::strcmp(key, "action-icons") == 0 ||
+                std::strcmp(key, "resident") == 0)) {
       int value = 0;
       if ((status = sd_bus_message_enter_container(message, 'v', "b")) <= 0 ||
           (status = sd_bus_message_read(message, "b", &value)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
-      hints.transient = value != 0;
+      if (std::strcmp(key, "transient") == 0) hints.transient = value != 0;
+      else if (std::strcmp(key, "action-icons") == 0) hints.action_icons = value != 0;
+      else hints.resident = value != 0;
     } else if ((std::strcmp(key, "image-path") == 0 || std::strcmp(key, "image_path") == 0) &&
                std::strcmp(contents, "s") == 0) {
       if ((status = sd_bus_message_enter_container(message, 'v', "s")) <= 0 ||
@@ -130,9 +155,13 @@ class Daemon {
         popups_(application,
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->close(id, 2); },
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->shown(id); },
-            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->interact(id); }, this) {}
+            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->interact(id); },
+            [](void *data, uint32_t id, const char *key, plainroot_toolkit_window *window) {
+              static_cast<Daemon *>(data)->begin_invocation(id, key, window);
+            }, this) {}
 
   ~Daemon() {
+    while (!invocations_.empty()) cancel_invocation(invocations_.front().id);
     for (const auto source : {refresh_source_, expiry_source_, interrupt_, terminate_})
       if (source != 0) g_source_remove(source);
     if (watch_ != nullptr) {
@@ -197,6 +226,14 @@ class Daemon {
   }
 
  private:
+  struct Invocation {
+    Daemon *daemon;
+    uint32_t id;
+    std::string key;
+    uint64_t request = 0;
+    guint timeout = 0;
+  };
+
   void quit() {
     if (loop_ != nullptr) g_main_loop_quit(loop_);
     else plainroot_toolkit_application_quit(application_);
@@ -214,6 +251,7 @@ class Daemon {
   bool close(uint32_t id, uint32_t reason) {
     const auto entry = find(id);
     if (entry == notifications_.end()) return false;
+    cancel_invocation(id);
     notifications_.erase(entry);
     closed(id, reason);
     refresh_later();
@@ -241,6 +279,78 @@ class Daemon {
   void interact(uint32_t id) {
     const auto entry = find(id);
     if (entry != notifications_.end()) entry->interacted = true;
+  }
+
+  void cancel_invocation(uint32_t id) {
+    const auto pending = std::ranges::find(invocations_, id, &Invocation::id);
+    if (pending == invocations_.end()) return;
+    if (pending->timeout != 0) g_source_remove(pending->timeout);
+    if (pending->request != 0)
+      plainroot_toolkit_application_cancel_activation_token_v1(application_, pending->request);
+    invocations_.erase(pending);
+  }
+
+  void finish_invocation(Invocation &pending, const char *token) {
+    const auto id = pending.id;
+    const auto key = std::move(pending.key);
+    cancel_invocation(id);
+    invoke(id, key.c_str(), token);
+  }
+
+  void begin_invocation(uint32_t id, const char *key, plainroot_toolkit_window *window) {
+    const auto entry = find(id);
+    if (entry == notifications_.end() ||
+        std::ranges::find(entry->actions, key, &Action::key) == entry->actions.end() ||
+        std::ranges::find(invocations_, id, &Invocation::id) != invocations_.end())
+      return;
+    entry->deadline.reset();
+    schedule_expiry();
+    try {
+      auto &pending = invocations_.emplace_back(Invocation{this, id, key});
+      pending.request = plainroot_toolkit_window_request_activation_token_v1(window,
+          [](void *data, const char *token) {
+            auto &pending = *static_cast<Invocation *>(data);
+            pending.request = 0;
+            pending.daemon->finish_invocation(pending, token);
+          }, &pending);
+      if (pending.request == 0) {
+        finish_invocation(pending, nullptr);
+        return;
+      }
+      pending.timeout = g_timeout_add(250, [](gpointer data) -> gboolean {
+        auto &pending = *static_cast<Invocation *>(data);
+        pending.timeout = 0;
+        pending.daemon->finish_invocation(pending, nullptr);
+        return G_SOURCE_REMOVE;
+      }, &pending);
+    } catch (const std::bad_alloc &) {
+      invoke(id, key, nullptr);
+    }
+  }
+
+  void action_signal(const Notification &entry, const char *member, const char *value) {
+    sd_bus_message *raw = nullptr;
+    const int result = sd_bus_message_new_signal(bus_, &raw, NOTIFICATIONS_PATH,
+                                                NOTIFICATIONS_INTERFACE, member);
+    const std::unique_ptr<sd_bus_message, decltype(&sd_bus_message_unref)>
+        signal(raw, sd_bus_message_unref);
+    if (result >= 0 && sd_bus_message_set_destination(signal.get(), entry.sender.c_str()) >= 0 &&
+        sd_bus_message_append(signal.get(), "us", entry.id, value) >= 0)
+      (void)sd_bus_send(bus_, signal.get(), nullptr);
+  }
+
+  void invoke(uint32_t id, const char *key, const char *token) {
+    const auto entry = find(id);
+    if (entry == notifications_.end()) return;
+    if (token != nullptr && *token != '\0') action_signal(*entry, "ActivationToken", token);
+    action_signal(*entry, "ActionInvoked", key);
+    if (entry->resident && !entry->transient) {
+      entry->interacted = true;
+      entry->deadline.reset();
+      schedule_expiry();
+    } else {
+      close(id, 2);
+    }
   }
 
   void publish_history() {
@@ -300,13 +410,14 @@ class Daemon {
     for (auto entry = notifications_.begin(); entry != notifications_.end();) {
       const auto current = entry++;
       if (!current->deadline || *current->deadline > now) continue;
-      closed(current->id, 1);
+      const auto id = current->id;
       if (current->interacted || current->transient) {
         notifications_.erase(current);
       } else {
         history_.splice(history_position, notifications_, current);
         history_changed = true;
       }
+      closed(id, 1);
     }
     if (history_changed) {
       while (history_.size() > PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1)
@@ -341,20 +452,22 @@ class Daemon {
     uint32_t replaces = 0;
     Hints hints;
     int32_t timeout = -1;
-    int status = sd_bus_message_read(message, "susss", &application, &replaces, &icon, &summary, &body);
-    if (status < 0 || (status = sd_bus_message_skip(message, "as")) < 0 ||
-        (status = read_hints(message, hints)) < 0 ||
-        (status = sd_bus_message_read(message, "i", &timeout)) < 0)
-      return status;
-    if (timeout < -1 || std::strlen(application) > 1024 ||
-        std::strlen(summary) > 4096 || std::strlen(body) > maximum_body_bytes)
-      return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, nullptr);
-    if (hints.urgency > PLAINROOT_NOTIFICATION_CRITICAL)
-      hints.urgency = PLAINROOT_NOTIFICATION_NORMAL;
-
     try {
+      std::vector<Action> actions;
+      int status = sd_bus_message_read(message, "susss", &application, &replaces, &icon, &summary, &body);
+      if (status < 0 || (status = read_actions(message, actions)) < 0 ||
+          (status = read_hints(message, hints)) < 0 ||
+          (status = sd_bus_message_read(message, "i", &timeout)) < 0)
+        return status;
+      if (timeout < -1 || std::strlen(application) > 1024 ||
+          std::strlen(summary) > 4096 || std::strlen(body) > maximum_body_bytes)
+        return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, nullptr);
+      if (hints.urgency > PLAINROOT_NOTIFICATION_CRITICAL)
+        hints.urgency = PLAINROOT_NOTIFICATION_NORMAL;
       const auto entry = daemon.find(replaces);
       const auto is_new = entry == daemon.notifications_.end();
+      if (is_new && replaces != 0)
+        return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
       if (is_new && daemon.notifications_.size() >= maximum_active)
         return sd_bus_error_set_const(error, SD_BUS_ERROR_LIMITS_EXCEEDED, nullptr);
       if (is_new && daemon.next_id_ == std::numeric_limits<uint32_t>::max())
@@ -362,11 +475,14 @@ class Daemon {
       const auto id = is_new ? ++daemon.next_id_ : replaces;
       Notification notice{.id = id, .summary = summary, .body = body,
                           .icon = notification_icon(hints, icon),
+                          .actions = std::move(actions), .sender = sd_bus_message_get_sender(message),
                           .urgency = hints.urgency, .timeout_ms = timeout,
-                          .transient = hints.transient, .deadline = std::nullopt};
+                          .transient = hints.transient, .action_icons = hints.action_icons,
+                          .resident = hints.resident, .deadline = std::nullopt};
       if (daemon.application_ == nullptr) notice.start_timeout();
       if (is_new) daemon.notifications_.push_front(std::move(notice));
       else {
+        daemon.cancel_invocation(id);
         notice.interacted = entry->interacted;
         *entry = std::move(notice);
       }
@@ -397,6 +513,7 @@ class Daemon {
   GSource *watch_ = nullptr;
   std::list<Notification> notifications_;
   std::list<Notification> history_;
+  std::list<Invocation> invocations_;
   guint refresh_source_ = 0, expiry_source_ = 0, interrupt_ = 0, terminate_ = 0;
   uint32_t next_id_ = 0;
   bool failed_ = false;
@@ -409,14 +526,16 @@ const sd_bus_vtable Daemon::vtable_[]{
     SD_BUS_METHOD("GetCapabilities", "", "as", [](sd_bus_message *message, void *data, sd_bus_error *) {
       return static_cast<Daemon *>(data)->application_ == nullptr
           ? sd_bus_reply_method_return(message, "as", 0)
-          : sd_bus_reply_method_return(message, "as", 5, "body", "icon-static", "body-markup",
-                                       "body-hyperlinks", "body-images");
+          : sd_bus_reply_method_return(message, "as", 7, "body", "icon-static", "body-markup",
+                                       "body-hyperlinks", "body-images", "actions", "action-icons");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD("GetServerInformation", "", "ssss", [](sd_bus_message *message, void *, sd_bus_error *) {
       return sd_bus_reply_method_return(message, "ssss", "PlainrootDE Notifications",
           "Lineage Works", PLAINROOT_NOTIFICATIONS_VERSION, "1.3");
     }, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_SIGNAL("NotificationClosed", "uu", 0),
+    SD_BUS_SIGNAL("ActionInvoked", "us", 0),
+    SD_BUS_SIGNAL("ActivationToken", "us", 0),
     SD_BUS_VTABLE_END,
 };
 

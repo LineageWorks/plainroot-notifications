@@ -67,9 +67,9 @@ plainroot_ui_context *create_context(const plainroot_toolkit_font_set *fonts,
 
 Popup::Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
              uint32_t id, Callback dismiss,
-             Callback shown, Callback interact, void *data)
+             Callback shown, Callback interact, ActionCallback action, void *data)
     : application_(application), fonts_(fonts), dismiss_(dismiss), shown_(shown), interact_(interact),
-      data_(data), id_(id) {}
+      action_(action), data_(data), id_(id) {}
 
 Popup::~Popup() {
   hide();
@@ -81,6 +81,8 @@ void Popup::hide() {
   window_ = nullptr;
   texture_ = 0;
   body_textures_.fill(0);
+  action_textures_.fill(0);
+  for (auto &button : action_buttons_) button.uploaded = false;
   ready_ = false;
   keyboard_enabled_ = false;
   keyboard_armed_ = false;
@@ -103,6 +105,17 @@ int32_t Popup::gap() const {
   return static_cast<int32_t>(std::ceil(gap));
 }
 
+plainroot_ui_result_v1 Popup::observe_pointer(
+    void *data, plainroot_ui_widget *, const plainroot_ui_event_v1 *event, uint8_t *) {
+  if (event->type == PLAINROOT_UI_EVENT_POINTER_DOWN) {
+    auto &popup = *static_cast<Popup *>(data);
+    popup.interact_(popup.data_, popup.id_);
+    popup.keyboard_armed_ = true;
+    popup.update_keyboard();
+  }
+  return PLAINROOT_UI_RESULT_OK;
+}
+
 bool Popup::build_content(const char *language) {
   context_ = create_context(fonts_, language);
   if (context_ == nullptr) return false;
@@ -117,6 +130,11 @@ bool Popup::build_content(const char *language) {
       notification_icon_size, notification_icon_size, PLAINROOT_UI_IMAGE_FIT_CONTAIN,
       nullptr, 0, 0);
   summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 1);
+  default_action_ = plainroot_ui_button_create_v1(context_, "", 0, 1,
+      [](void *data, plainroot_ui_widget *) {
+        auto &popup = *static_cast<Popup *>(data);
+        popup.action_(popup.data_, popup.id_, "default", popup.window_);
+      }, this);
   const std::string_view dismiss = tr("Dismiss notification");
   auto *close = plainroot_ui_icon_button_create_v1(context_, PLAINROOT_UI_ICON_CLOSE,
       dismiss.data(), dismiss.size(), 0, [](void *data, plainroot_ui_widget *) {
@@ -129,17 +147,8 @@ bool Popup::build_content(const char *language) {
   auto *body_layout = plainroot_ui_alignment_create_v1(
       context_, PLAINROOT_UI_ALIGN_STRETCH, PLAINROOT_UI_ALIGN_START, 0);
   auto *body_padding = plainroot_ui_padding_create_v1(context_, 0, gap, 0, 0, 0);
+  details_ = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, gap, 0);
   body_ = plainroot_ui_rich_text_create_v1(context_, 0, 0);
-  const auto pointer = [](void *data, plainroot_ui_widget *, const plainroot_ui_event_v1 *event,
-                          uint8_t *) {
-    if (event->type == PLAINROOT_UI_EVENT_POINTER_DOWN) {
-      auto &popup = *static_cast<Popup *>(data);
-      popup.interact_(popup.data_, popup.id_);
-      popup.keyboard_armed_ = true;
-      popup.update_keyboard();
-    }
-    return PLAINROOT_UI_RESULT_OK;
-  };
   const auto scroll = [](void *data, plainroot_ui_widget *, float x, float y, uint8_t *) {
     if (x != 0 || y != 0) {
       auto &popup = *static_cast<Popup *>(data);
@@ -149,14 +158,21 @@ bool Popup::build_content(const char *language) {
   };
   if (!add(card, column) || !add(column, header_) ||
       !add(header_, icon_slot_) || !add(icon_slot_, icon_widget_) ||
-      !add(header_, summary_) || !add(header_, close) || !add(column, scroll_) ||
+      !add(header_, summary_) || !add(header_, default_action_) || !add(header_, close) ||
+      !add(column, scroll_) ||
       !add(scroll_, body_layout) || !add(body_layout, body_padding) ||
-      !add(body_padding, body_) ||
-      plainroot_ui_widget_set_input_callbacks_v1(card, pointer, nullptr, scroll, this) !=
+      !add(body_padding, details_) || !add(details_, body_) ||
+      plainroot_ui_widget_set_input_callbacks_v1(card, observe_pointer, nullptr, scroll, this) !=
           PLAINROOT_UI_RESULT_OK ||
-      plainroot_ui_widget_set_input_callbacks_v1(body_, pointer, nullptr, nullptr, this) !=
+      plainroot_ui_widget_set_input_callbacks_v1(body_, observe_pointer, nullptr, nullptr, this) !=
           PLAINROOT_UI_RESULT_OK ||
-      plainroot_ui_widget_set_input_callbacks_v1(scroll_, pointer, nullptr, nullptr, this) !=
+      plainroot_ui_widget_set_input_callbacks_v1(scroll_, observe_pointer, nullptr, nullptr, this) !=
+          PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_widget_set_input_callbacks_v1(default_action_, observe_pointer, nullptr, nullptr,
+          this) != PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_button_set_style_v1(default_action_, PLAINROOT_UI_BUTTON_STYLE_TEXT) !=
+          PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_button_set_text_alignment_v1(default_action_, PLAINROOT_UI_ALIGN_START) !=
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_label_set_typography_v1(summary_, PLAINROOT_UI_LABEL_TITLE_MEDIUM) !=
           PLAINROOT_UI_RESULT_OK ||
@@ -179,12 +195,11 @@ uint32_t Popup::measure_height(bool has_body) {
     return 0;
   auto bottom = header.y + header.height;
   if (has_body) {
-    // Start alignment keeps the wrapped text at its natural height within
-    // the viewport, including when the viewport is larger than the text.
-    plainroot_ui_rect_v1 body{sizeof(body), 0, 0, 0, 0};
-    if (plainroot_ui_widget_bounds_v1(body_, &body) != PLAINROOT_UI_RESULT_OK)
+    // Start alignment keeps the contents at their natural height within the viewport.
+    plainroot_ui_rect_v1 details{sizeof(details), 0, 0, 0, 0};
+    if (plainroot_ui_widget_bounds_v1(details_, &details) != PLAINROOT_UI_RESULT_OK)
       return 0;
-    bottom = body.y + body.height;
+    bottom = details.y + details.height;
   }
   // The filled card uses symmetric vertical padding around its column.
   return static_cast<uint32_t>(std::min(area.height, std::ceil(bottom + header.y)));
@@ -224,6 +239,7 @@ bool Popup::create(uint64_t output_id) {
         auto &popup = *static_cast<Popup *>(data);
         popup.ready_ = true;
         popup.update_icon();
+        popup.update_action_icons();
         if (plainroot_notification_body_has_images_v1(popup.body_model_.get()) &&
             popup.render_body()) {
           const auto height = popup.measure_height(true);
@@ -271,16 +287,87 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
   const std::string_view summary = notice.summary.empty()
       ? tr("Notification") : std::string_view(notice.summary);
   body_model_.reset(plainroot_notification_body_create_v1(notice.body.data(), notice.body.size()));
-  if (!body_model_) return false;
-  has_body = plainroot_notification_body_has_content_v1(body_model_.get()) != 0;
+  if (!body_model_ || !set_actions(notice)) return false;
+  const bool has_text = plainroot_notification_body_has_content_v1(body_model_.get()) != 0;
+  has_body = has_text || !action_buttons_.empty();
   plainroot_ui_scroll_area_set_offset_v1(scroll_, 0, 0);
   return plainroot_ui_context_set_style_rules_v2(context_, rules.data(), rule_count) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(icon_slot_, icon_ != nullptr) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_text_v1(default_action_, summary.data(), summary.size()) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(summary_, !default_action_enabled_) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(default_action_, default_action_enabled_) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(body_, has_text) == PLAINROOT_UI_RESULT_OK &&
       render_body() &&
       plainroot_ui_widget_set_visible_v1(scroll_, has_body) == PLAINROOT_UI_RESULT_OK;
+}
+
+bool Popup::set_actions(const Notification &notice) {
+  if (actions_ != nullptr) {
+    if (plainroot_ui_widget_destroy_subtree_v1(actions_) != PLAINROOT_UI_RESULT_OK) return false;
+    actions_ = nullptr;
+  }
+  action_buttons_.clear();
+  default_action_enabled_ =
+      std::ranges::find(notice.actions, "default", &Action::key) != notice.actions.end();
+  if (notice.actions.size() == static_cast<size_t>(default_action_enabled_)) return true;
+
+  const float spacing = gap();
+  actions_ = plainroot_ui_wrap_create_v1(context_, spacing, spacing, 0);
+  if (!add(details_, actions_)) return false;
+  try {
+    action_buttons_.reserve(notice.actions.size());
+    for (const auto &action : notice.actions) {
+      if (action.key == "default") continue;
+      auto &button = action_buttons_.emplace_back(ActionButton{this, action.key, nullptr, {}});
+      if (notice.action_icons && action.key.find_first_of("/\\:") == std::string::npos)
+        button.icon = load_icon(action.key.c_str());
+      const auto clicked = [](void *data, plainroot_ui_widget *) {
+        const auto &button = *static_cast<const ActionButton *>(data);
+        auto &popup = *button.popup;
+        popup.action_(popup.data_, popup.id_, button.key.c_str(), popup.window_);
+      };
+      if (button.icon) {
+        button.widget = plainroot_ui_icon_button_create_v1(context_, PLAINROOT_UI_ICON_ARROW_FORWARD,
+            action.label.data(), action.label.size(), 0, clicked, &button);
+      } else {
+        button.widget = plainroot_ui_button_create_v1(
+            context_, action.label.data(), action.label.size(), 0, clicked, &button);
+        if (plainroot_ui_button_set_style_v1(button.widget, PLAINROOT_UI_BUTTON_STYLE_TEXT) !=
+            PLAINROOT_UI_RESULT_OK) return false;
+      }
+      if (!add(actions_, button.widget) ||
+          plainroot_ui_widget_set_input_callbacks_v1(
+              button.widget, observe_pointer, nullptr, nullptr, this) != PLAINROOT_UI_RESULT_OK)
+        return false;
+    }
+  } catch (const std::bad_alloc &) {
+    return false;
+  }
+  return true;
+}
+
+void Popup::update_action_icons() {
+  if (!ready_) return;
+  for (size_t index = 0; index < action_buttons_.size(); ++index) {
+    auto &button = action_buttons_[index];
+    if (!button.icon || button.uploaded) continue;
+    const auto &icon = *button.icon;
+    auto &texture = action_textures_[index];
+    const plainroot_toolkit_image_data_v1 pixels{sizeof(pixels), icon.width, icon.height,
+        size_t(icon.width) * 4, icon.rgba.data(), icon.rgba.size()};
+    const auto result = texture == 0
+        ? plainroot_toolkit_window_create_image_v1(window_, &pixels, &texture, nullptr, 0)
+        : plainroot_toolkit_window_update_image_v1(window_, texture, &pixels, nullptr, 0);
+    if (result == PLAINROOT_TOOLKIT_RESULT_OK)
+      button.uploaded = plainroot_ui_icon_button_set_image_v1(
+          button.widget, texture, icon.width, icon.height) == PLAINROOT_UI_RESULT_OK;
+  }
 }
 
 bool Popup::render_body() {
@@ -315,7 +402,8 @@ bool Popup::render_body() {
 
 void Popup::update_keyboard() {
   const bool wants_keyboard = keyboard_armed_ &&
-      plainroot_notification_body_has_links_v1(body_model_.get()) != 0;
+      (plainroot_notification_body_has_links_v1(body_model_.get()) != 0 ||
+       default_action_enabled_ || !action_buttons_.empty());
   if (wants_keyboard == keyboard_enabled_) return;
   const auto mode = wants_keyboard ? PLAINROOT_TOOLKIT_LAYER_KEYBOARD_ON_DEMAND
                                    : PLAINROOT_TOOLKIT_LAYER_KEYBOARD_NONE;
@@ -374,6 +462,7 @@ bool Popup::show(uint64_t output_id, int32_t top) {
     if (!resize()) return false;
     update_keyboard();
     update_icon();
+    update_action_icons();
   }
   if (content_changed_ && plainroot_toolkit_window_request_redraw(window_) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
@@ -383,8 +472,10 @@ bool Popup::show(uint64_t output_id, int32_t top) {
 }
 
 PopupStack::PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
-                       Popup::Callback shown, Popup::Callback interact, void *data)
-    : application_(application), dismiss_(dismiss), shown_(shown), interact_(interact), data_(data) {}
+                       Popup::Callback shown, Popup::Callback interact, Popup::ActionCallback action,
+                       void *data)
+    : application_(application), dismiss_(dismiss), shown_(shown), interact_(interact),
+      action_(action), data_(data) {}
 
 PopupStack::~PopupStack() {
   if (cleanup_source_ != 0) g_source_remove(cleanup_source_);
@@ -421,7 +512,7 @@ void PopupStack::refresh(const std::list<Notification> &notifications) {
       if (popup == visible_.end()) {
         try {
           popup = visible_.emplace(visible_.end(), application_, fonts_.get(), notice.id, dismiss_, shown_,
-                                   interact_, data_);
+                                   interact_, action_, data_);
         } catch (const std::bad_alloc &) {
           break;
         }
