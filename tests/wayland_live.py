@@ -9,7 +9,7 @@ import subprocess
 import sys
 import time
 
-from protocol import BUS, ICON_COLOR, call, owns_name, wait_for_output, write_icon
+from protocol import BUS, ICON_COLOR, call, owns_name, returned_id, wait_for_output, write_icon
 
 BODY_IMAGE_COLOR = bytes((12, 231, 122))
 ACTION_ICON_COLOR = bytes((170, 42, 235))
@@ -106,7 +106,8 @@ def main():
     notifications = build / "plainroot-notifications"
     locale = root / "scripts/run-localized.sh"
     pointer = build / "plainroot-editor/plainroot-editor-virtual-pointer"
-    output = hypr("monitors")[0]
+    outputs = hypr("monitors")
+    output = outputs[0]
     width, height = output["width"], output["height"]
     icon = Path(runtime) / "notification test.svg"
     replacement_icon = Path(runtime) / "notification replacement.svg"
@@ -125,8 +126,8 @@ def main():
     daemon_env["XDG_DATA_DIRS"] = str(icon_theme) + ":" + os.environ.get(
         "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
 
-    def layers():
-        levels = hypr("layers")[output["name"]]["levels"]
+    def layers(monitor=output):
+        levels = hypr("layers")[monitor["name"]]["levels"]
         return sorted((entry for entry in levels["2"]
                        if entry["namespace"] == "org.plainroot.Notifications"),
                       key=lambda entry: entry["y"])
@@ -178,6 +179,37 @@ def main():
             and newer["y"] + newer["h"] + gap == older["y"]
             for newer, older in zip(stack, stack[1:]))
 
+    def check_placement():
+        x, y = output["x"] + width // 2, output["y"] + height // 2
+        positioned = returned_id(call(
+            "Notify", "--", "Fixture", "0", "", "Position fixture", "", "[]",
+            f"{{'x': <{x}>, 'y': <{y}>}}", "0").stdout)
+        positioned_card = wait_for(
+            lambda: (current := layer()) and abs(current["y"] - y) < 80 and current,
+            "paired coordinates did not place the popup near the requested point")
+        assert abs(positioned_card["x"] + positioned_card["w"] // 2 - x) < 8, positioned_card
+        assert returned_id(call(
+            "Notify", "--", "Fixture", str(positioned), "", "Position fixture", "", "[]",
+            f"{{'x': <{x}>}}", "0").stdout) == positioned
+        default_card = wait_for(lambda: (current := layer()) and current["y"] - output["y"] < 60
+                                and current, "a lone coordinate did not restore normal placement")
+        assert default_card["address"] == positioned_card["address"]
+        call("CloseNotification", str(positioned))
+        wait_for(lambda: not layer(), "positioned popup did not close")
+
+        if len(outputs) > 1:
+            secondary = outputs[1]
+            x = secondary["x"] + int(secondary["width"] / secondary["scale"] / 2)
+            y = secondary["y"] + int(secondary["height"] / secondary["scale"] / 2)
+            positioned = returned_id(call(
+                "Notify", "--", "Fixture", "0", "", "Secondary output", "", "[]",
+                f"{{'x': <{x}>, 'y': <{y}>}}", "0").stdout)
+            wait_for(lambda: layers(secondary), "coordinates did not select the second output")
+            assert not layer(), "positioned notification also appeared on the first output"
+            call("CloseNotification", str(positioned))
+            wait_for(lambda: not layers(secondary), "popup on the second output did not close")
+        print(f"Coordinate hint placement verified with {len(outputs)} output(s).")
+
     with subprocess.Popen([locale, language, notifications / "po",
                            notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
         try:
@@ -185,6 +217,10 @@ def main():
             assert call("GetCapabilities").stdout.strip() == (
                 "(['body', 'icon-static', 'body-markup', 'body-hyperlinks', 'body-images', "
                 "'actions', 'action-icons'],)")
+            if sys.argv[3:] == ["--placement-only"]:
+                assert len(outputs) >= 2, "request a debug session with at least two outputs"
+                check_placement()
+                return
             before = frame()
             ctl = build / "plainroot-cli/plainroot-ctl"
             notification = json.loads(subprocess.check_output(
@@ -335,6 +371,8 @@ def main():
                         wire.terminate()
                     wire_output, _ = wire.communicate(timeout=4)
                     action_signals(wire_output.decode(), int(id_text), key)
+
+            check_placement()
 
             stack_body = body if height < 450 else "Long body for the notification stack. " * 40
             popup_height = short["h"] if height < 450 else original["h"]

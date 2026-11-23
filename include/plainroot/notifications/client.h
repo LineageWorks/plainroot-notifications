@@ -46,6 +46,17 @@ PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notifications_send_v1(const plainroot_notification_v1 *notification,
                                uint32_t *id);
 
+typedef struct {
+  size_t struct_size;
+  plainroot_notification_v1 base;
+  /* Optional desktop file ID, without the .desktop suffix. */
+  const char *desktop_entry;
+} plainroot_notification_v2;
+
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notifications_send_v2(const plainroot_notification_v2 *notification,
+                               uint32_t *id);
+
 PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notifications_close_v1(uint32_t id);
 
@@ -152,6 +163,22 @@ typedef void (*plainroot_notification_history_changed_v3_fn)(
 PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
 plainroot_notification_history_watch_create_v3(
     plainroot_notification_history_changed_v3_fn changed, void *user_data);
+
+typedef struct {
+  plainroot_notification_history_entry_v3 base;
+  const char *application;
+  const char *desktop_entry;
+  const char *category;
+} plainroot_notification_history_entry_v4;
+
+typedef void (*plainroot_notification_history_changed_v4_fn)(
+    void *user_data, const plainroot_notification_history_entry_v4 *entries, size_t count);
+
+/* V4 includes optional sender metadata as borrowed, possibly empty strings. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v4(
+    plainroot_notification_history_changed_v4_fn changed, void *user_data);
+
 /* Queue a dismissal on the creating thread for an ID from this watch's latest
  * snapshot. The daemon publishes the resulting list normally. This is a
  * no-op if the entry has already been removed. */

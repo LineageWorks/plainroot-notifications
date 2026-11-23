@@ -28,6 +28,11 @@ def check_icons(monitor, notifier, theme):
         "[24x24/apps]\nSize=24\nType=Fixed\n", encoding="utf-8")
     icon = theme / "24x24/apps/test notification.svg"
     write_icon(icon)
+    applications = theme.parents[1] / "applications"
+    applications.mkdir()
+    (applications / "org.plainroot.Fixture.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Fixture\nExec=/bin/true\n"
+        "Icon=test notification\n", encoding="utf-8")
     for name, send in (
         ("themed", lambda name: subprocess.check_output(
             [notifier, "--print-id", "--expire-time", "50", "--icon", "test notification", name],
@@ -55,6 +60,24 @@ def check_icons(monitor, notifier, theme):
     snapshot = history("Entries3")
     assert re.search(r"'RGB icon', '', (byte )?0x01, uint32 1, uint32 2, \[(byte )?0x01, "
                      r"0x02, 0x03, 0xff, 0x04, 0x05, 0x06, 0xff\]", snapshot), snapshot
+    dismiss_history(id)
+
+    id = int(subprocess.check_output(
+        [notifier, "--print-id", "--expire-time", "50", "--desktop-entry",
+         "org.plainroot.Fixture", "Notifier fallback"], text=True))
+    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
+    assert "'org.plainroot.Fixture'" in history("Entries4")
+    dismiss_history(id)
+
+    id = returned_id(call(
+        "Notify", "--", "Fixture application", "0", "", "Desktop fallback", "", "[]",
+        "{'desktop-entry': <'org.plainroot.Fixture'>, 'category': <'im.received'>}", "50").stdout)
+    wait_for_output(monitor, f"NotificationClosed (uint32 {id}, uint32 1)")
+    snapshot = history("Entries4")
+    assert re.search(
+        r"'Desktop fallback', '', (byte )?0x01, uint32 64, uint32 64, "
+        r"\[[^]]*0xf6, 0x0c, 0xa4, 0xff[^]]*\], 'Fixture application', "
+        r"'org.plainroot.Fixture', 'im.received'", snapshot), snapshot[:500]
     dismiss_history(id)
 
     id = returned_id(call(
@@ -204,6 +227,12 @@ def main():
                             [ctl[0], "--json", "notify", "close", str(direct)], text=True)
                         assert json.loads(result) == {"id": direct, "closed": True}
                         wait_for_output(monitor, f"NotificationClosed (uint32 {direct}, uint32 3)")
+                        result = subprocess.check_output(
+                            [ctl[0], "--json", "notify", "send", "--desktop-entry",
+                             "org.plainroot.Fixture", "--expire-time", "50", "From ctl"], text=True)
+                        ctl_id = json.loads(result)["id"]
+                        wait_for_output(monitor, f"NotificationClosed (uint32 {ctl_id}, uint32 1)")
+                        assert "'org.plainroot.Fixture'" in history("Entries4")
                 finally:
                     monitor.terminate()
         finally:

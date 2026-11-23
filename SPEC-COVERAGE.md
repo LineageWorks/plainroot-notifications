@@ -18,7 +18,7 @@ protocol test fixtures.
    and `ActionInvoked`. Add `ActivationToken` when the compositor can issue
    a token for the triggering input event. Test signal delivery and ordering
    using separate D-Bus clients.
-3. **Sender metadata and placement.** Implement the planned `desktop-entry`
+3. **Sender metadata and placement (delivered).** Implement the planned `desktop-entry`
    icon fallback, optional sender label, category parsing, and the paired
    `x`/`y` hints. Constrain placement to the selected output. Retain existing
    handling of urgency, transient notifications, and legacy image hints.

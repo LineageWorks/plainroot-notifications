@@ -1,6 +1,6 @@
 project(
   'plainroot-notifications', 'c', 'cpp',
-  version: '0.6.1',
+  version: '0.7.0',
   license: 'GPL-3.0-or-later',
   license_files: ['LICENSE'],
   meson_version: '>= 1.3.0',
@@ -10,6 +10,7 @@ project(
 systemd_dep = dependency('libsystemd')
 glib_dep = dependency('glib-2.0', version: '>= 2.66')
 gio_dep = dependency('gio-2.0', version: '>= 2.66')
+gio_unix_dep = dependency('gio-unix-2.0', version: '>= 2.66')
 toolkit_dep = dependency('plainroot-toolkit', version: '>= 0.22.15')
 ui_dep = dependency('plainroot-ui', version: '>= 0.34.9')
 i18n_dep = dependency('plainroot-i18n')
@@ -55,7 +56,7 @@ import('pkgconfig').generate(notification_ui,
 daemon = executable(
   'plainroot-notificationsd', ['src/bus_watch.c', 'src/daemon.cpp', 'src/icon.cpp', 'src/popup.cpp'],
   include_directories: headers,
-  dependencies: [systemd_dep, glib_dep, toolkit_dep, ui_dep, i18n_dep, image_dep],
+  dependencies: [systemd_dep, glib_dep, gio_unix_dep, toolkit_dep, ui_dep, i18n_dep, image_dep],
   link_with: [client, notification_ui],
   cpp_args: ['-DPLAINROOT_NOTIFICATIONS_VERSION="@0@"'.format(meson.project_version())],
   install: true,

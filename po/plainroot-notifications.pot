@@ -33,7 +33,7 @@ msgstr ""
 msgid "       plainroot-notify --close ID"
 msgstr ""
 
-msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --expire-time MS, --replace-id ID, --print-id"
+msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --desktop-entry ID, --expire-time MS, --replace-id ID, --print-id"
 msgstr ""
 
 msgid "The notification service is unavailable."

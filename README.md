@@ -63,6 +63,7 @@ parser with external-resource loading disabled.
 ```sh
 plainroot-notify 'Backup complete' 'Your files are up to date.'
 plainroot-notify --icon dialog-information 'Backup complete'
+plainroot-notify --app-name 'Backup Service' --desktop-entry org.example.Backup 'Backup complete'
 plainroot-notify 'Backup complete' '<b>32 files</b> copied to <i>Archive</i>.'
 plainroot-notify 'Documentation' '<a href="https://example.org/">Open the manual</a>'
 id=$(plainroot-notify --print-id --expire-time 0 'Backup in progress')
@@ -80,20 +81,19 @@ The packaged notification daemon comes with a D-Bus activation descriptor
 and a systemd user unit. Private staged sessions use the staged daemon for
 D-Bus activation when it is present.
 
-## Planned sender labels and app icons
+## Sender metadata and placement
 
-- Carry the optional `app_name` through to notification history and show it
-  as a secondary sender label. Keep the summary as the heading and omit the
-  label when the sender supplies no name.
-- Add `--desktop-entry` to `plainroot-notify` and `plainroot-ctl notify send`
-  to send the [freedesktop `desktop-entry` hint](https://specifications.freedesktop.org/notification/latest/hints.html).
-  Resolve the supplied desktop ID in the XDG application directories and
-  read its [`Icon=` value](https://specifications.freedesktop.org/desktop-entry/latest/recognized-keys.html)
-  as a fallback for popups and history. Use the existing precedence for
-  supplied icons and images before trying the desktop entry.
-- When the hint is omitted, consider an exact desktop ID or icon-name match
-  from `app_name`. A localized display name can be ambiguous, and the
-  sender-supplied fields are display metadata.
+When supplied, `app_name` appears below the summary in popups and history.
+Both Plainroot CLI commands accept `--app-name` and `--desktop-entry`.
+The daemon uses the desktop file's `Icon=` only after trying the explicit
+image and icon sources. The history API preserves the sender name, desktop
+ID, and category as application-supplied metadata.
+
+A pair of `x` and `y` hints can place a popup near a point in the desktop's
+logical coordinate space. The daemon uses the output containing that point,
+keeps the popup within its bounds, and uses the normal stack when the
+requested position is occupied. A lone coordinate leaves placement unchanged.
+[Standard notification hints](https://specifications.freedesktop.org/notification/latest/hints.html)
 
 ## Workspace development
 

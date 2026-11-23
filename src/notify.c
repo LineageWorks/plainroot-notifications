@@ -17,7 +17,7 @@ static void usage(FILE *stream) {
   fputs(TR("       plainroot-notify --close ID"), stream);
   fputc('\n', stream);
   fputs(TR("Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n"
-           "         --expire-time MS, --replace-id ID, --print-id"), stream);
+           "         --desktop-entry ID, --expire-time MS, --replace-id ID, --print-id"), stream);
   fputc('\n', stream);
 }
 
@@ -36,12 +36,17 @@ int main(int argc, char **argv) {
   plainroot_i18n_initialize_v1(&locale, NULL, 0);
   plainroot_i18n_bind_domain_v1("plainroot-notifications", NULL, NULL, 0);
 
-  plainroot_notification_v1 request = {
-      .struct_size = sizeof(request), .application = "plainroot-notify",
+  plainroot_notification_v2 options_v2 = {
+    .struct_size = sizeof(options_v2),
+    .base = {
+      .struct_size = sizeof(options_v2.base),
       .expire_timeout_ms = -1, .urgency = PLAINROOT_NOTIFICATION_NORMAL,
+    },
   };
+  plainroot_notification_v1 *request = &options_v2.base;
   static const struct option options[] = {
       {"app-name", required_argument, NULL, 'a'},
+      {"desktop-entry", required_argument, NULL, 'd'},
       {"icon", required_argument, NULL, 'i'},
       {"urgency", required_argument, NULL, 'u'},
       {"expire-time", required_argument, NULL, 't'},
@@ -55,7 +60,7 @@ int main(int argc, char **argv) {
   bool print = false, send_options = false;
   opterr = 0;
   int option;
-  while ((option = getopt_long(argc, argv, "+a:i:u:t:r:pc:h", options, NULL)) != -1) {
+  while ((option = getopt_long(argc, argv, "+a:d:i:u:t:r:pc:h", options, NULL)) != -1) {
     int64_t value;
     if (option == 'h') {
       usage(stdout);
@@ -63,21 +68,22 @@ int main(int argc, char **argv) {
     }
     if (option != 'c') send_options = true;
     switch (option) {
-      case 'a': request.application = optarg; break;
-      case 'i': request.icon = optarg; break;
+      case 'a': request->application = optarg; break;
+      case 'd': options_v2.desktop_entry = optarg; break;
+      case 'i': request->icon = optarg; break;
       case 'u':
-        if (strcmp(optarg, "low") == 0) request.urgency = PLAINROOT_NOTIFICATION_LOW;
-        else if (strcmp(optarg, "normal") == 0) request.urgency = PLAINROOT_NOTIFICATION_NORMAL;
-        else if (strcmp(optarg, "critical") == 0) request.urgency = PLAINROOT_NOTIFICATION_CRITICAL;
+        if (strcmp(optarg, "low") == 0) request->urgency = PLAINROOT_NOTIFICATION_LOW;
+        else if (strcmp(optarg, "normal") == 0) request->urgency = PLAINROOT_NOTIFICATION_NORMAL;
+        else if (strcmp(optarg, "critical") == 0) request->urgency = PLAINROOT_NOTIFICATION_CRITICAL;
         else goto invalid;
         break;
       case 't':
         if (!parse_number(optarg, -1, INT32_MAX, &value)) goto invalid;
-        request.expire_timeout_ms = (int32_t)value;
+        request->expire_timeout_ms = (int32_t)value;
         break;
       case 'r':
         if (!parse_number(optarg, 1, UINT32_MAX, &value)) goto invalid;
-        request.replaces_id = (uint32_t)value;
+        request->replaces_id = (uint32_t)value;
         break;
       case 'c':
         if (close_id != 0 || !parse_number(optarg, 1, UINT32_MAX, &value)) goto invalid;
@@ -95,9 +101,9 @@ int main(int argc, char **argv) {
     result = plainroot_notifications_close_v1(close_id);
   } else {
     if (argc - optind < 1 || argc - optind > 2) goto invalid;
-    request.summary = argv[optind];
-    if (argc - optind == 2) request.body = argv[optind + 1];
-    result = plainroot_notifications_send_v1(&request, &id);
+    request->summary = argv[optind];
+    if (argc - optind == 2) request->body = argv[optind + 1];
+    result = plainroot_notifications_send_v2(&options_v2, &id);
   }
   switch (result) {
     case PLAINROOT_NOTIFICATIONS_OK:

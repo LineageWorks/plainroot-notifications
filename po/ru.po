@@ -33,8 +33,8 @@ msgstr "Использование: plainroot-notify [ПАРАМЕТРЫ] ЗАГ
 msgid "       plainroot-notify --close ID"
 msgstr "       plainroot-notify --close ID"
 
-msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --expire-time MS, --replace-id ID, --print-id"
-msgstr "Параметры: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n           --expire-time MS, --replace-id ID, --print-id"
+msgid "Options: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n         --desktop-entry ID, --expire-time MS, --replace-id ID, --print-id"
+msgstr "Параметры: --app-name NAME, --icon ICON, --urgency low|normal|critical,\n           --desktop-entry ID, --expire-time MS, --replace-id ID, --print-id"
 
 msgid "The notification service is unavailable."
 msgstr "Служба уведомлений недоступна."

@@ -53,9 +53,10 @@ def main():
     def click(x, y):
         subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
 
-    def send(timeout, summary, *body, urgency="normal", app_icon=""):
+    def send(timeout, summary, *body, urgency="normal", app_icon="", application=""):
         return int(subprocess.check_output([notifications / "plainroot-notify", "--print-id",
             "--expire-time", str(timeout), "--urgency", urgency, "--icon", app_icon,
+            "--app-name", application,
             summary, *body], text=True))
 
     def expire(summary, *body, urgency="normal", app_icon=""):
@@ -83,15 +84,16 @@ def main():
                 try:
                     wait_for(owns_name, "daemon did not start")
                     plain_id = send(800, "Missed notification", "Markup history sample",
-                                    app_icon=icon.as_uri())
-                    wait_for(lambda: "Markup history sample" in history(), "plain history entry did not expire")
+                                    app_icon=icon.as_uri(), application="Fixture application")
+                    wait_for(lambda: "Fixture application" in history("Entries4"),
+                             "the history entry did not retain its sender label")
                     plain_view = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                           "plain history entry did not render")
                     dismiss_history(plain_id)
                     wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
                              "plain history entry did not clear")
                     markup_id = send(800, "Missed notification", "<b><i><u>Markup history sample</u></i></b>",
-                                     app_icon=icon.as_uri())
+                                     app_icon=icon.as_uri(), application="Fixture application")
                     wait_for(lambda: "Markup history sample" in history(), "styled history entry did not expire")
                     styled_view = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                            "styled history entry did not render")

@@ -85,6 +85,9 @@ struct Hints {
   bool action_icons = false;
   bool resident = false;
   const char *image_path = nullptr;
+  const char *desktop_entry = "";
+  const char *category = "";
+  std::optional<int32_t> x, y;
   RawIcon image_data;
   RawIcon legacy_icon_data;
 };
@@ -114,12 +117,29 @@ int read_hints(sd_bus_message *message, Hints &hints) {
       if (std::strcmp(key, "transient") == 0) hints.transient = value != 0;
       else if (std::strcmp(key, "action-icons") == 0) hints.action_icons = value != 0;
       else hints.resident = value != 0;
-    } else if ((std::strcmp(key, "image-path") == 0 || std::strcmp(key, "image_path") == 0) &&
-               std::strcmp(contents, "s") == 0) {
+    } else if (std::strcmp(contents, "s") == 0 &&
+               (std::strcmp(key, "image-path") == 0 || std::strcmp(key, "image_path") == 0 ||
+                std::strcmp(key, "desktop-entry") == 0 || std::strcmp(key, "category") == 0)) {
+      const char *value = nullptr;
       if ((status = sd_bus_message_enter_container(message, 'v', "s")) <= 0 ||
-          (status = sd_bus_message_read(message, "s", &hints.image_path)) <= 0 ||
+          (status = sd_bus_message_read(message, "s", &value)) <= 0 ||
           (status = sd_bus_message_exit_container(message)) < 0)
         return status < 0 ? status : -EBADMSG;
+      if (std::strcmp(key, "desktop-entry") == 0) {
+        if (std::strlen(value) <= 256) hints.desktop_entry = value;
+      } else if (std::strcmp(key, "category") == 0) {
+        if (std::strlen(value) <= 128) hints.category = value;
+      } else {
+        hints.image_path = value;
+      }
+    } else if (std::strcmp(contents, "i") == 0 &&
+               (std::strcmp(key, "x") == 0 || std::strcmp(key, "y") == 0)) {
+      int32_t value = 0;
+      if ((status = sd_bus_message_enter_container(message, 'v', "i")) <= 0 ||
+          (status = sd_bus_message_read(message, "i", &value)) <= 0 ||
+          (status = sd_bus_message_exit_container(message)) < 0)
+        return status < 0 ? status : -EBADMSG;
+      (key[0] == 'x' ? hints.x : hints.y) = value;
     } else if ((std::strcmp(key, "image-data") == 0 || std::strcmp(key, "image_data") == 0 ||
                 std::strcmp(key, "icon_data") == 0) &&
                std::strcmp(contents, "(iiibiiay)") == 0) {
@@ -144,7 +164,7 @@ std::shared_ptr<const Icon> notification_icon(const Hints &hints, const char *ap
   if (auto image = load_icon(hints.image_path)) return image;
   if (auto image = load_icon(app_icon)) return image;
   if (hints.legacy_icon_data.pixels != nullptr) return copy(hints.legacy_icon_data);
-  return {};
+  return load_desktop_entry_icon(hints.desktop_entry);
 }
 
 class Daemon {
@@ -356,7 +376,8 @@ class Daemon {
   void publish_history() {
     (void)sd_bus_emit_properties_changed(bus_, NOTIFICATIONS_PATH,
         NOTIFICATION_HISTORY_INTERFACE, NOTIFICATION_HISTORY_PROPERTY,
-        NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_PROPERTY_V3, nullptr);
+        NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_PROPERTY_V3,
+        NOTIFICATION_HISTORY_PROPERTY_V4, nullptr);
   }
 
   static int dismiss_history_entry(sd_bus_message *message, void *data, sd_bus_error *) {
@@ -374,21 +395,28 @@ class Daemon {
 
   static int get_history(sd_bus *, const char *, const char *, const char *property,
                          sd_bus_message *reply, void *data, sd_bus_error *) {
-    const bool include_icon = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V3) == 0;
+    const bool include_sender = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V4) == 0;
+    const bool include_icon = include_sender ||
+        std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V3) == 0;
     const bool include_urgency = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V2) == 0;
-    const auto *signature = include_icon ? NOTIFICATION_HISTORY_ITEM_V3
+    const auto *signature = include_sender ? NOTIFICATION_HISTORY_ITEM_V4
+        : include_icon ? NOTIFICATION_HISTORY_ITEM_V3
         : include_urgency ? NOTIFICATION_HISTORY_ITEM_V2 : NOTIFICATION_HISTORY_ITEM;
     int status = sd_bus_message_open_container(reply, 'a', signature);
     if (status < 0) return status;
     for (const auto &entry : static_cast<Daemon *>(data)->history_) {
       if (include_icon) {
         const auto &icon = entry.icon;
-        if ((status = sd_bus_message_open_container(reply, 'r', NOTIFICATION_HISTORY_FIELDS_V3)) < 0 ||
+        if ((status = sd_bus_message_open_container(reply, 'r', include_sender
+                ? NOTIFICATION_HISTORY_FIELDS_V4 : NOTIFICATION_HISTORY_FIELDS_V3)) < 0 ||
             (status = sd_bus_message_append(reply, "ussyuu", entry.id, entry.summary.c_str(),
                 entry.body.c_str(), static_cast<int>(entry.urgency),
                 icon ? icon->width : 0U, icon ? icon->height : 0U)) < 0 ||
             (status = sd_bus_message_append_array(reply, 'y',
                 icon ? icon->rgba.data() : nullptr, icon ? icon->rgba.size() : 0)) < 0)
+          return status;
+        if (include_sender && (status = sd_bus_message_append(reply, "sss",
+                entry.application.c_str(), entry.desktop_entry.c_str(), entry.category.c_str())) < 0)
           return status;
         status = sd_bus_message_close_container(reply);
       } else if (include_urgency) {
@@ -476,9 +504,13 @@ class Daemon {
       Notification notice{.id = id, .summary = summary, .body = body,
                           .icon = notification_icon(hints, icon),
                           .actions = std::move(actions), .sender = sd_bus_message_get_sender(message),
+                          .application = application, .desktop_entry = hints.desktop_entry,
+                          .category = hints.category,
                           .urgency = hints.urgency, .timeout_ms = timeout,
                           .transient = hints.transient, .action_icons = hints.action_icons,
-                          .resident = hints.resident, .deadline = std::nullopt};
+                          .resident = hints.resident, .placement = std::nullopt,
+                          .deadline = std::nullopt};
+      if (hints.x && hints.y) notice.placement = Placement{*hints.x, *hints.y};
       if (daemon.application_ == nullptr) notice.start_timeout();
       if (is_new) daemon.notifications_.push_front(std::move(notice));
       else {
@@ -546,6 +578,8 @@ const sd_bus_vtable Daemon::history_vtable_[]{
     SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_SIGNATURE_V2,
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V3, NOTIFICATION_HISTORY_SIGNATURE_V3,
+        get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
+    SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V4, NOTIFICATION_HISTORY_SIGNATURE_V4,
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_METHOD(NOTIFICATION_HISTORY_DISMISS, "u", "", dismiss_history_entry,
         SD_BUS_VTABLE_UNPRIVILEGED),

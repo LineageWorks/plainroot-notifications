@@ -29,7 +29,13 @@ struct Action {
   std::string label;
 };
 
+struct Placement {
+  int32_t x;
+  int32_t y;
+};
+
 std::shared_ptr<const Icon> load_icon(const char *source);
+std::shared_ptr<const Icon> load_desktop_entry_icon(const char *id);
 std::shared_ptr<const Icon> copy_icon(uint32_t width, uint32_t height,
     size_t stride, uint32_t channels, const uint8_t *rgba);
 
@@ -42,6 +48,9 @@ struct Notification {
   std::shared_ptr<const Icon> icon;
   std::vector<Action> actions;
   std::string sender;
+  std::string application;
+  std::string desktop_entry;
+  std::string category;
   uint8_t urgency = 1;
   int32_t timeout_ms = -1;
   bool shown = false;
@@ -49,6 +58,7 @@ struct Notification {
   bool transient = false;
   bool action_icons = false;
   bool resident = false;
+  std::optional<Placement> placement;
   std::optional<Clock::time_point> deadline;
 
   void start_timeout();
@@ -66,10 +76,11 @@ class Popup {
   Popup(const Popup &) = delete;
   Popup &operator=(const Popup &) = delete;
   uint32_t id() const { return id_; }
+  uint64_t output_id() const { return output_id_; }
   uint32_t height() const { return bounds_.height; }
   int32_t gap() const;
   bool prepare(const Notification &notification, uint32_t width, uint32_t height_limit);
-  bool show(uint64_t output_id, int32_t top);
+  bool show(uint64_t output_id, int32_t left, int32_t top);
   void hide();
   bool release_context();
 
@@ -77,6 +88,7 @@ class Popup {
   struct Bounds {
     uint32_t width = 0;
     uint32_t height = 0;
+    int32_t left = 0;
     int32_t top = 0;
     bool operator==(const Bounds &) const = default;
   };
@@ -115,6 +127,7 @@ class Popup {
   plainroot_ui_widget *icon_slot_ = nullptr;
   plainroot_ui_widget *icon_widget_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
+  plainroot_ui_widget *application_label_ = nullptr;
   plainroot_ui_widget *default_action_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *details_ = nullptr;
@@ -124,6 +137,7 @@ class Popup {
   Bounds requested_bounds_;
   uint32_t height_limit_ = 0;
   const uint32_t id_;
+  uint64_t output_id_ = 0;
   std::shared_ptr<const Icon> icon_;
   std::unique_ptr<plainroot_notification_body, decltype(&plainroot_notification_body_destroy)>
       body_model_{nullptr, plainroot_notification_body_destroy};
@@ -160,7 +174,6 @@ class PopupStack {
   std::list<Popup> visible_;
   std::list<Popup> retired_;
   unsigned cleanup_source_ = 0;
-  uint64_t output_id_ = 0;
 };
 
 }  // namespace plainroot::notifications

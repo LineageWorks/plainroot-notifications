@@ -20,7 +20,8 @@ dbus-run-session -- python3 -B plainroot-notifications/tests/protocol.py \
 
 The protocol fixture checks server information, unique nonzero IDs,
 replacement, expiration, explicit close, ignored unknown hints, named and
-local image sources, raw image hints, and a second daemon's attempt to
+local image sources, raw image hints, desktop-entry icon fallback and
+history metadata, and a second daemon's attempt to
 acquire the same name.
 
 Run the actual Just recipes as a separate smoke check. This covers argument
@@ -82,6 +83,7 @@ live_notify_test he --phone-size 844x390
 live_notify_test ar --tablet
 live_notify_test de --tablet-size 1024x768
 live_notify_test ru --laptop
+live_notify_test en --laptop --monitors 2
 ```
 
 The fixture checks that the popup paints at the upper trailing edge and
@@ -98,6 +100,10 @@ inline rendering, replacement, and the exact URI opened on explicit activation.
 An independent `notify-send` client checks default, text, and theme icon
 actions. The D-Bus monitor verifies the activation token and action signal
 reach the same client before the notification closes.
+The fixture also replaces a popup positioned by a coordinate pair with one
+that has only a single coordinate, verifying it returns to the default stack.
+For a placement-only multi-output check, append `--placement-only` after the
+locale argument to `wayland_live.py`.
 Look for the success lines in
 `consumer.log`. For visual sign-off, check that long mixed-script bodies
 wrap and can be scrolled, the summary and close button fit, and Arabic and

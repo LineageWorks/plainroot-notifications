@@ -14,8 +14,8 @@ static plainroot_notifications_result_v1 result(int status, const sd_bus_error *
   return PLAINROOT_NOTIFICATIONS_FAILED;
 }
 
-plainroot_notifications_result_v1 plainroot_notifications_send_v1(
-    const plainroot_notification_v1 *notification, uint32_t *id) {
+static plainroot_notifications_result_v1 send(
+    const plainroot_notification_v1 *notification, const char *desktop_entry, uint32_t *id) {
   if (id != NULL) *id = 0;
   if (notification == NULL || notification->struct_size < sizeof(*notification) ||
       notification->summary == NULL || notification->summary[0] == '\0' ||
@@ -34,13 +34,20 @@ plainroot_notifications_result_v1 plainroot_notifications_send_v1(
       NOTIFICATIONS_INTERFACE, "Notify");
   if (status >= 0)
     status = sd_bus_message_append(
-        request, NOTIFICATIONS_REQUEST,
+        request, "susssas",
         notification->application != NULL ? notification->application : "",
         notification->replaces_id,
         notification->icon != NULL ? notification->icon : "",
-        notification->summary, notification->body != NULL ? notification->body : "",
-        0, 1, "urgency", "y", (int)notification->urgency,
-        notification->expire_timeout_ms);
+        notification->summary, notification->body != NULL ? notification->body : "", 0);
+  if (status >= 0) {
+    const int urgency = (int)notification->urgency;
+    status = desktop_entry == NULL || desktop_entry[0] == '\0'
+        ? sd_bus_message_append(request, "a{sv}", 1, "urgency", "y", urgency)
+        : sd_bus_message_append(request, "a{sv}", 2, "urgency", "y", urgency,
+                                "desktop-entry", "s", desktop_entry);
+  }
+  if (status >= 0)
+    status = sd_bus_message_append(request, "i", notification->expire_timeout_ms);
   const int message_status = status;
   if (status >= 0) status = sd_bus_call(bus, request, 5000000, &error, &reply);
   if (status >= 0) {
@@ -54,6 +61,18 @@ plainroot_notifications_result_v1 plainroot_notifications_send_v1(
   sd_bus_message_unref(request);
   sd_bus_unref(bus);
   return outcome;
+}
+
+plainroot_notifications_result_v1 plainroot_notifications_send_v1(
+    const plainroot_notification_v1 *notification, uint32_t *id) {
+  return send(notification, NULL, id);
+}
+
+plainroot_notifications_result_v1 plainroot_notifications_send_v2(
+    const plainroot_notification_v2 *notification, uint32_t *id) {
+  if (notification == NULL || notification->struct_size < sizeof(*notification))
+    return send(NULL, NULL, id);
+  return send(&notification->base, notification->desktop_entry, id);
 }
 
 plainroot_notifications_result_v1 plainroot_notifications_close_v1(uint32_t id) {

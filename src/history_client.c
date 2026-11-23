@@ -20,7 +20,8 @@ struct plainroot_notification_history_watch {
   plainroot_notification_history_changed_fn changed;
   plainroot_notification_history_changed_v2_fn changed_v2;
   plainroot_notification_history_changed_v3_fn changed_v3;
-  bool pending_legacy;
+  plainroot_notification_history_changed_v4_fn changed_v4;
+  unsigned pending_version;
   char *snapshot_owner;
   void *user_data;
 };
@@ -32,23 +33,42 @@ static void release(plainroot_notification_history_watch *watch) {
   g_free(watch);
 }
 
-static int fetch_history_version(plainroot_notification_history_watch *watch, bool legacy);
+static int fetch_history_version(plainroot_notification_history_watch *watch, unsigned version);
 
 static int fetch_history(plainroot_notification_history_watch *watch) {
-  return fetch_history_version(watch, false);
+  const unsigned version = watch->changed_v4 != NULL ? 4 : watch->changed_v3 != NULL ? 3
+      : watch->changed_v2 != NULL ? 2 : 1;
+  return fetch_history_version(watch, version);
 }
 
 static void publish_empty(plainroot_notification_history_watch *watch) {
   g_clear_pointer(&watch->snapshot_owner, g_free);
-  if (watch->changed_v3 != NULL) watch->changed_v3(watch->user_data, NULL, 0);
+  if (watch->changed_v4 != NULL) watch->changed_v4(watch->user_data, NULL, 0);
+  else if (watch->changed_v3 != NULL) watch->changed_v3(watch->user_data, NULL, 0);
   else if (watch->changed_v2 != NULL) watch->changed_v2(watch->user_data, NULL, 0);
   else watch->changed(watch->user_data, NULL, 0);
 }
 
-static int read_entry_v3(sd_bus_message *reply, plainroot_notification_history_entry_v3 *entry) {
-  int status = sd_bus_message_enter_container(reply, 'r', NOTIFICATION_HISTORY_FIELDS_V3);
+static int read_entry(sd_bus_message *reply, unsigned version,
+                      plainroot_notification_history_entry_v4 *value) {
+  *value = (plainroot_notification_history_entry_v4){
+      .application = "", .desktop_entry = "", .category = "",
+  };
+  plainroot_notification_history_entry_v3 *entry = &value->base;
+  uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
+  if (version <= 2) {
+    const int status = version == 1
+        ? sd_bus_message_read(reply, NOTIFICATION_HISTORY_ITEM, &entry->base.id,
+                              &entry->base.summary, &entry->base.body)
+        : sd_bus_message_read(reply, NOTIFICATION_HISTORY_ITEM_V2, &entry->base.id,
+                              &entry->base.summary, &entry->base.body, &urgency);
+    entry->base.urgency = urgency <= PLAINROOT_NOTIFICATION_CRITICAL
+        ? urgency : PLAINROOT_NOTIFICATION_NORMAL;
+    return status;
+  }
+  int status = sd_bus_message_enter_container(reply, 'r', version == 4
+      ? NOTIFICATION_HISTORY_FIELDS_V4 : NOTIFICATION_HISTORY_FIELDS_V3);
   if (status <= 0) return status;
-  uint8_t urgency;
   uint32_t width, height;
   size_t size;
   const void *rgba;
@@ -56,7 +76,11 @@ static int read_entry_v3(sd_bus_message *reply, plainroot_notification_history_e
       &entry->base.summary, &entry->base.body, &urgency, &width, &height);
   if (status <= 0) return status;
   status = sd_bus_message_read_array(reply, 'y', &rgba, &size);
-  if (status <= 0 || sd_bus_message_exit_container(reply) < 0) return -EBADMSG;
+  if (status <= 0) return -EBADMSG;
+  if (version == 4 &&
+      sd_bus_message_read(reply, "sss", &value->application, &value->desktop_entry, &value->category) <= 0)
+    return -EBADMSG;
+  if (sd_bus_message_exit_container(reply) < 0) return -EBADMSG;
   entry->base.urgency = urgency <= PLAINROOT_NOTIFICATION_CRITICAL
       ? urgency : PLAINROOT_NOTIFICATION_NORMAL;
   if (width > 0 && width <= PLAINROOT_NOTIFICATION_ICON_MAX_EXTENT_V1 &&
@@ -77,18 +101,16 @@ static int history_reply(sd_bus_message *reply, void *data, sd_bus_error *error)
     return 0;
   }
 
-  const bool include_icon = watch->changed_v3 != NULL && !watch->pending_legacy;
-  if (include_icon && sd_bus_message_is_method_error(reply, SD_BUS_ERROR_UNKNOWN_PROPERTY)) {
-    if (fetch_history_version(watch, true) < 0) publish_empty(watch);
+  const unsigned version = watch->pending_version;
+  if (version > 1 && sd_bus_message_is_method_error(reply, SD_BUS_ERROR_UNKNOWN_PROPERTY)) {
+    if (fetch_history_version(watch, version - 1) < 0) publish_empty(watch);
     return 0;
   }
-  const bool include_urgency = watch->changed_v2 != NULL || watch->changed_v3 != NULL;
-  const char *array = include_icon ? NOTIFICATION_HISTORY_SIGNATURE_V3
-      : include_urgency ? NOTIFICATION_HISTORY_SIGNATURE_V2 : NOTIFICATION_HISTORY_SIGNATURE;
-  const char *item = include_icon ? NOTIFICATION_HISTORY_ITEM_V3
-      : include_urgency ? NOTIFICATION_HISTORY_ITEM_V2 : NOTIFICATION_HISTORY_ITEM;
+  const char *array = version == 4 ? NOTIFICATION_HISTORY_SIGNATURE_V4
+      : version == 3 ? NOTIFICATION_HISTORY_SIGNATURE_V3
+      : version == 2 ? NOTIFICATION_HISTORY_SIGNATURE_V2 : NOTIFICATION_HISTORY_SIGNATURE;
   if (sd_bus_message_enter_container(reply, 'v', array) <= 0 ||
-      sd_bus_message_enter_container(reply, 'a', item) <= 0) {
+      sd_bus_message_enter_container(reply, 'a', array + 1) <= 0) {
     publish_empty(watch);
     return 0;
   }
@@ -96,58 +118,45 @@ static int history_reply(sd_bus_message *reply, void *data, sd_bus_error *error)
   watch->snapshot_owner = g_strdup(sd_bus_message_get_sender(reply));
 
   size_t count = 0;
-  if (watch->changed_v3 != NULL) {
+  plainroot_notification_history_entry_v4 entry;
+  if (watch->changed_v4 != NULL) {
+    plainroot_notification_history_entry_v4 entries[PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1];
+    while (count < G_N_ELEMENTS(entries) && read_entry(reply, version, &entries[count]) > 0)
+      ++count;
+    watch->changed_v4(watch->user_data, count == 0 ? NULL : entries, count);
+  } else if (watch->changed_v3 != NULL) {
     plainroot_notification_history_entry_v3 entries[PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1];
-    while (count < G_N_ELEMENTS(entries)) {
-      plainroot_notification_history_entry_v3 *entry = &entries[count];
-      *entry = (plainroot_notification_history_entry_v3){0};
-      if (include_icon) {
-        if (read_entry_v3(reply, entry) <= 0) break;
-      } else {
-        uint8_t urgency;
-        if (sd_bus_message_read(reply, item, &entry->base.id, &entry->base.summary,
-                                &entry->base.body, &urgency) <= 0)
-          break;
-        entry->base.urgency = urgency <= PLAINROOT_NOTIFICATION_CRITICAL
-            ? urgency : PLAINROOT_NOTIFICATION_NORMAL;
-      }
-      ++count;
-    }
+    while (count < G_N_ELEMENTS(entries) && read_entry(reply, version, &entry) > 0)
+      entries[count++] = entry.base;
     watch->changed_v3(watch->user_data, count == 0 ? NULL : entries, count);
-  } else if (include_urgency) {
+  } else if (watch->changed_v2 != NULL) {
     plainroot_notification_history_entry_v2 entries[PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1];
-    while (count < G_N_ELEMENTS(entries)) {
-      plainroot_notification_history_entry_v2 *entry = &entries[count];
-      uint8_t urgency = PLAINROOT_NOTIFICATION_NORMAL;
-      if (sd_bus_message_read(reply, item, &entry->id, &entry->summary, &entry->body, &urgency) <= 0)
-        break;
-      entry->urgency = urgency <= PLAINROOT_NOTIFICATION_CRITICAL ? urgency : PLAINROOT_NOTIFICATION_NORMAL;
-      ++count;
-    }
+    while (count < G_N_ELEMENTS(entries) && read_entry(reply, version, &entry) > 0)
+      entries[count++] = entry.base.base;
     watch->changed_v2(watch->user_data, count == 0 ? NULL : entries, count);
   } else {
     plainroot_notification_history_entry_v1 entries[PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1];
-    while (count < G_N_ELEMENTS(entries)) {
-      plainroot_notification_history_entry_v1 *entry = &entries[count];
-      if (sd_bus_message_read(reply, item, &entry->id, &entry->summary, &entry->body) <= 0)
-        break;
-      ++count;
+    while (count < G_N_ELEMENTS(entries) && read_entry(reply, version, &entry) > 0) {
+      const plainroot_notification_history_entry_v2 *base = &entry.base.base;
+      entries[count++] = (plainroot_notification_history_entry_v1){
+          base->id, base->summary, base->body,
+      };
     }
     watch->changed(watch->user_data, count == 0 ? NULL : entries, count);
   }
   return 0;
 }
 
-static int fetch_history_version(plainroot_notification_history_watch *watch, bool legacy) {
+static int fetch_history_version(plainroot_notification_history_watch *watch, unsigned version) {
   if (watch->pending != NULL) {
     watch->fetch_again = true;
     return 0;
   }
   sd_bus_message *request = NULL;
-  watch->pending_legacy = legacy;
-  const char *property = watch->changed_v3 != NULL && !legacy ? NOTIFICATION_HISTORY_PROPERTY_V3
-      : watch->changed_v2 != NULL || watch->changed_v3 != NULL ? NOTIFICATION_HISTORY_PROPERTY_V2
-      : NOTIFICATION_HISTORY_PROPERTY;
+  watch->pending_version = version;
+  const char *property = version == 4 ? NOTIFICATION_HISTORY_PROPERTY_V4
+      : version == 3 ? NOTIFICATION_HISTORY_PROPERTY_V3
+      : version == 2 ? NOTIFICATION_HISTORY_PROPERTY_V2 : NOTIFICATION_HISTORY_PROPERTY;
   int status = sd_bus_message_new_method_call(watch->bus, &request, NOTIFICATIONS_INTERFACE,
       NOTIFICATIONS_PATH, PROPERTIES_INTERFACE, "Get");
   if (status >= 0) status = sd_bus_message_set_auto_start(request, 0);
@@ -188,14 +197,16 @@ static gboolean dispatch(gpointer data) {
 static plainroot_notification_history_watch *create_watch(
     plainroot_notification_history_changed_fn changed,
     plainroot_notification_history_changed_v2_fn changed_v2,
-    plainroot_notification_history_changed_v3_fn changed_v3, void *user_data) {
-  if (changed == NULL && changed_v2 == NULL && changed_v3 == NULL) return NULL;
+    plainroot_notification_history_changed_v3_fn changed_v3,
+    plainroot_notification_history_changed_v4_fn changed_v4, void *user_data) {
+  if (changed == NULL && changed_v2 == NULL && changed_v3 == NULL && changed_v4 == NULL) return NULL;
   plainroot_notification_history_watch *watch = g_try_new0(plainroot_notification_history_watch, 1);
   if (watch == NULL) return NULL;
   g_ref_count_init(&watch->references);
   watch->changed = changed;
   watch->changed_v2 = changed_v2;
   watch->changed_v3 = changed_v3;
+  watch->changed_v4 = changed_v4;
   watch->user_data = user_data;
   if (sd_bus_open_user(&watch->bus) < 0 ||
       sd_bus_add_match_async(watch->bus, &watch->changes,
@@ -216,17 +227,22 @@ static plainroot_notification_history_watch *create_watch(
 
 plainroot_notification_history_watch *plainroot_notification_history_watch_create_v1(
     plainroot_notification_history_changed_fn changed, void *user_data) {
-  return create_watch(changed, NULL, NULL, user_data);
+  return create_watch(changed, NULL, NULL, NULL, user_data);
 }
 
 plainroot_notification_history_watch *plainroot_notification_history_watch_create_v2(
     plainroot_notification_history_changed_v2_fn changed, void *user_data) {
-  return create_watch(NULL, changed, NULL, user_data);
+  return create_watch(NULL, changed, NULL, NULL, user_data);
 }
 
 plainroot_notification_history_watch *plainroot_notification_history_watch_create_v3(
     plainroot_notification_history_changed_v3_fn changed, void *user_data) {
-  return create_watch(NULL, NULL, changed, user_data);
+  return create_watch(NULL, NULL, changed, NULL, user_data);
+}
+
+plainroot_notification_history_watch *plainroot_notification_history_watch_create_v4(
+    plainroot_notification_history_changed_v4_fn changed, void *user_data) {
+  return create_watch(NULL, NULL, NULL, changed, user_data);
 }
 
 plainroot_notifications_result_v1 plainroot_notification_history_dismiss_v1(

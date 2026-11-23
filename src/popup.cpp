@@ -32,10 +32,60 @@ bool right_to_left() {
       PLAINROOT_I18N_LAYOUT_DIRECTION_RTL;
 }
 
-std::array<int32_t, 4> margins(int32_t top) {
-  const auto rtl = right_to_left();
-  return {top, rtl ? 0 : edge_margin, 0, rtl ? edge_margin : 0};
-}
+std::array<int32_t, 4> margins(int32_t left, int32_t top) { return {top, 0, 0, left}; }
+
+struct Rect {
+  int32_t left, top, width, height;
+
+  int32_t bottom() const { return top + height; }
+  bool overlaps(const Rect &other, int32_t gap) const {
+    return int64_t(left) < int64_t(other.left) + other.width + gap &&
+        int64_t(other.left) < int64_t(left) + width + gap &&
+        int64_t(top) < int64_t(other.bottom()) + gap &&
+        int64_t(other.top) < int64_t(bottom()) + gap;
+  }
+};
+
+struct OutputLane {
+  plainroot_toolkit_output_v1 output;
+  int32_t top = top_margin;
+  std::vector<Rect> visible;
+  bool full = false;
+
+  int32_t width() const { return static_cast<int32_t>(output.width_logical); }
+  int32_t bottom() const { return static_cast<int32_t>(output.height_logical) - bottom_clearance; }
+
+  bool contains(const Placement &point) const {
+    return point.x >= output.x && int64_t(point.x) - output.x < width() &&
+        point.y >= output.y && int64_t(point.y) - output.y < output.height_logical;
+  }
+
+  std::optional<Rect> slot(int32_t w, int32_t h, int32_t gap,
+                           const std::optional<Placement> &point) {
+    if (point) {
+      const auto left = std::clamp(int64_t(point->x) - output.x - w / 2,
+          int64_t(edge_margin), int64_t(width() - w - edge_margin));
+      const auto y = int64_t(point->y) - output.y;
+      for (auto edge : {y + gap, y - h - gap}) {
+        const auto top = std::clamp(edge, int64_t(top_margin), int64_t(bottom() - h));
+        const Rect rect{static_cast<int32_t>(left), static_cast<int32_t>(top), w, h};
+        if (std::ranges::none_of(visible, [&](const auto &other) { return rect.overlaps(other, gap); }))
+          return rect;
+      }
+    }
+    if (full) return {};
+    Rect rect{right_to_left() ? edge_margin : width() - w - edge_margin, top, w, h};
+    while (rect.top <= bottom() - h) {
+      const auto overlap = std::ranges::find_if(visible,
+          [&](const auto &other) { return rect.overlaps(other, gap); });
+      if (overlap == visible.end()) return rect;
+      rect.top = static_cast<int32_t>(std::min(int64_t(INT32_MAX) - h,
+                                             int64_t(overlap->bottom()) + gap));
+    }
+    full = true;
+    return {};
+  }
+};
 
 bool add(plainroot_ui_widget *parent, plainroot_ui_widget *child) {
   return plainroot_ui_widget_add_child_v1(parent, child) == PLAINROOT_UI_RESULT_OK;
@@ -129,8 +179,11 @@ bool Popup::build_content(const char *language) {
   icon_widget_ = plainroot_ui_image_create_v1(context_, 0, 1, 1,
       notification_icon_size, notification_icon_size, PLAINROOT_UI_IMAGE_FIT_CONTAIN,
       nullptr, 0, 0);
-  summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 1);
-  default_action_ = plainroot_ui_button_create_v1(context_, "", 0, 1,
+  auto *heading = plainroot_ui_box_create_v1(context_, PLAINROOT_UI_AXIS_VERTICAL, 0, 1);
+  summary_ = plainroot_ui_label_create_v1(context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_V3, 0);
+  application_label_ = plainroot_ui_label_create_v1(
+      context_, "", 0, PLAINROOT_UI_COLOR_ON_SURFACE_VARIANT_V3, 0);
+  default_action_ = plainroot_ui_button_create_v1(context_, "", 0, 0,
       [](void *data, plainroot_ui_widget *) {
         auto &popup = *static_cast<Popup *>(data);
         popup.action_(popup.data_, popup.id_, "default", popup.window_);
@@ -158,7 +211,8 @@ bool Popup::build_content(const char *language) {
   };
   if (!add(card, column) || !add(column, header_) ||
       !add(header_, icon_slot_) || !add(icon_slot_, icon_widget_) ||
-      !add(header_, summary_) || !add(header_, default_action_) || !add(header_, close) ||
+      !add(header_, heading) || !add(heading, summary_) || !add(heading, default_action_) ||
+      !add(heading, application_label_) || !add(header_, close) ||
       !add(column, scroll_) ||
       !add(scroll_, body_layout) || !add(body_layout, body_padding) ||
       !add(body_padding, details_) || !add(details_, body_) ||
@@ -175,6 +229,9 @@ bool Popup::build_content(const char *language) {
       plainroot_ui_button_set_text_alignment_v1(default_action_, PLAINROOT_UI_ALIGN_START) !=
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_label_set_typography_v1(summary_, PLAINROOT_UI_LABEL_TITLE_MEDIUM) !=
+          PLAINROOT_UI_RESULT_OK ||
+      plainroot_ui_label_set_typography_v1(application_label_, PLAINROOT_UI_LABEL_LABEL_SMALL) !=
+          PLAINROOT_UI_RESULT_OK ||
           PLAINROOT_UI_RESULT_OK ||
       plainroot_ui_context_set_root_v1(context_, card) != PLAINROOT_UI_RESULT_OK) {
     plainroot_ui_context_destroy(context_);
@@ -211,13 +268,12 @@ bool Popup::create(uint64_t output_id) {
   options.output_id = output_id;
   options.namespace_name = "org.plainroot.Notifications";
   options.layer = PLAINROOT_TOOLKIT_LAYER_TOP;
-  options.anchors = PLAINROOT_TOOLKIT_LAYER_ANCHOR_TOP |
-      (right_to_left() ? PLAINROOT_TOOLKIT_LAYER_ANCHOR_LEFT : PLAINROOT_TOOLKIT_LAYER_ANCHOR_RIGHT);
+  options.anchors = PLAINROOT_TOOLKIT_LAYER_ANCHOR_TOP | PLAINROOT_TOOLKIT_LAYER_ANCHOR_LEFT;
   options.width = bounds_.width;
   options.height = bounds_.height;
   options.keyboard_interactivity = PLAINROOT_TOOLKIT_LAYER_KEYBOARD_NONE;
   options.ui_context = context_;
-  std::ranges::copy(margins(bounds_.top), options.margins);
+  std::ranges::copy(margins(bounds_.left, bounds_.top), options.margins);
   options.transparent = 1;
   if (plainroot_toolkit_window_create_layer_v1(application_, &options,
           [](void *data, plainroot_toolkit_window *) {
@@ -286,6 +342,8 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
 
   const std::string_view summary = notice.summary.empty()
       ? tr("Notification") : std::string_view(notice.summary);
+  const std::string_view application = notice.application == summary
+      ? std::string_view{} : std::string_view(notice.application);
   body_model_.reset(plainroot_notification_body_create_v1(notice.body.data(), notice.body.size()));
   if (!body_model_ || !set_actions(notice)) return false;
   const bool has_text = plainroot_notification_body_has_content_v1(body_model_.get()) != 0;
@@ -295,6 +353,11 @@ bool Popup::set_content(const Notification &notice, bool &has_body) {
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_visible_v1(icon_slot_, icon_ != nullptr) == PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(summary_, summary.data(), summary.size()) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_text_v1(application_label_,
+          application.empty() ? "" : application.data(), application.size()) ==
+          PLAINROOT_UI_RESULT_OK &&
+      plainroot_ui_widget_set_visible_v1(application_label_, !application.empty()) ==
           PLAINROOT_UI_RESULT_OK &&
       plainroot_ui_widget_set_text_v1(default_action_, summary.data(), summary.size()) ==
           PLAINROOT_UI_RESULT_OK &&
@@ -432,7 +495,7 @@ void Popup::update_icon() {
 
 bool Popup::resize() {
   if (bounds_ == requested_bounds_) return true;
-  const auto insets = margins(bounds_.top);
+  const auto insets = margins(bounds_.left, bounds_.top);
   if (plainroot_toolkit_layer_window_set_bounds_v1(
           window_, bounds_.width, bounds_.height, insets.data()) != PLAINROOT_TOOLKIT_RESULT_OK)
     return false;
@@ -455,7 +518,9 @@ bool Popup::prepare(const Notification &notice, uint32_t width, uint32_t height_
   return content_changed_;
 }
 
-bool Popup::show(uint64_t output_id, int32_t top) {
+bool Popup::show(uint64_t output_id, int32_t left, int32_t top) {
+  output_id_ = output_id;
+  bounds_.left = left;
   bounds_.top = top;
   if (window_ == nullptr && !create(output_id)) return false;
   if (ready_) {
@@ -482,33 +547,45 @@ PopupStack::~PopupStack() {
 }
 
 void PopupStack::refresh(const std::list<Notification> &notifications) {
-  plainroot_toolkit_output_v1 output{};
-  output.struct_size = sizeof(output);
-  const bool fits_output = plainroot_toolkit_application_get_output_v1(application_, 0, &output) ==
-          PLAINROOT_TOOLKIT_RESULT_OK && output.width_logical >= 160 &&
-      output.height_logical > top_margin + bottom_clearance;
-  if (output.output_id != output_id_) {
-    for (auto &popup : visible_) popup.hide();
-    retired_.splice(retired_.end(), visible_);
-    output_id_ = output.output_id;
+  std::vector<OutputLane> lanes;
+  const auto count = plainroot_toolkit_application_output_count_v1(application_);
+  try {
+    for (size_t index = 0; index < count; ++index) {
+      plainroot_toolkit_output_v1 output{};
+      output.struct_size = sizeof(output);
+      if (plainroot_toolkit_application_get_output_v1(application_, index, &output) !=
+              PLAINROOT_TOOLKIT_RESULT_OK || output.width_logical < 160 ||
+          output.height_logical <= top_margin + bottom_clearance ||
+          output.width_logical > INT32_MAX || output.height_logical > INT32_MAX)
+        continue;
+      lanes.push_back(OutputLane{.output = output, .visible = {}});
+      lanes.back().visible.reserve(notifications.size());
+    }
+  } catch (const std::bad_alloc &) {
+    return;
   }
 
   std::list<Popup> next;
-  if (fits_output && !notifications.empty() && !fonts_) {
+  if (!lanes.empty() && !notifications.empty() && !fonts_) {
     plainroot_toolkit_font_resolver_options_v1 options{};
     options.struct_size = sizeof(options);
     options.language = plainroot_i18n_language_tag_v1();
     fonts_.reset(plainroot_toolkit_font_set_create_with_emphasis_v1(&options));
   }
-  if (fits_output && fonts_) {
-    const auto width = std::min(maximum_width, output.width_logical - 2 * edge_margin);
-    const auto bottom = std::min(output.height_logical, static_cast<uint32_t>(INT32_MAX)) -
-        bottom_clearance;
-    const auto limit = std::min(maximum_height, bottom - top_margin);
-    uint32_t top = top_margin;
+  if (!lanes.empty() && fonts_) {
     for (const auto &notice : notifications) {
-      if (top >= bottom) break;
-      auto popup = std::ranges::find(visible_, notice.id, &Popup::id);
+      auto lane = lanes.begin();
+      if (notice.placement) {
+        const auto requested = std::ranges::find_if(lanes,
+            [&](const auto &candidate) { return candidate.contains(*notice.placement); });
+        if (requested != lanes.end()) lane = requested;
+      }
+      if (lane->full && !notice.placement) continue;
+      const auto width = std::min(maximum_width, lane->output.width_logical - 2 * edge_margin);
+      const auto limit = std::min(maximum_height, static_cast<uint32_t>(lane->bottom() - top_margin));
+      auto popup = std::ranges::find_if(visible_, [&](const auto &candidate) {
+        return candidate.id() == notice.id && candidate.output_id() == lane->output.output_id;
+      });
       if (popup == visible_.end()) {
         try {
           popup = visible_.emplace(visible_.end(), application_, fonts_.get(), notice.id, dismiss_, shown_,
@@ -518,9 +595,13 @@ void PopupStack::refresh(const std::list<Notification> &notifications) {
         }
       }
       if (!popup->prepare(notice, width, limit)) continue;
-      if (popup->height() > bottom - top) break;
-      if (!popup->show(output_id_, static_cast<int32_t>(top))) continue;
-      top += popup->height() + static_cast<uint32_t>(popup->gap());
+      const auto spacing = popup->gap();
+      const auto slot = lane->slot(width, popup->height(), spacing, notice.placement);
+      if (!slot || !popup->show(lane->output.output_id, slot->left, slot->top)) continue;
+      lane->visible.push_back(*slot);
+      if (!notice.placement)
+        lane->top = static_cast<int32_t>(std::min(int64_t(INT32_MAX),
+                                                 int64_t(slot->bottom()) + spacing));
       next.splice(next.end(), visible_, popup);
     }
   }

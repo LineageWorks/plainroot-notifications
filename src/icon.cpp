@@ -3,6 +3,7 @@
 #include <plainroot/image/image.h>
 #include <plainroot/notifications/client.h>
 
+#include <gio/gdesktopappinfo.h>
 #include <glib.h>
 
 #include <algorithm>
@@ -159,6 +160,32 @@ std::shared_ptr<const Icon> load_icon(const char *source) {
   if (plainroot_image_get_data_v1(image.get(), &pixels) != PLAINROOT_IMAGE_RESULT_OK)
     return {};
   return copy_icon(pixels.width, pixels.height, pixels.row_stride, 4, pixels.rgba);
+}
+
+std::shared_ptr<const Icon> load_desktop_entry_icon(const char *id) {
+  if (id == nullptr || *id == '\0') return {};
+  const std::string_view name(id);
+  if (name.size() > 256 || name.starts_with('.') ||
+      !std::ranges::all_of(name, [](char c) {
+        return g_ascii_isalnum(c) || c == '.' || c == '-' || c == '_';
+      }))
+    return {};
+  std::string filename(name);
+  if (!name.ends_with(".desktop")) filename += ".desktop";
+
+  const std::unique_ptr<GDesktopAppInfo, decltype(&g_object_unref)>
+      info(g_desktop_app_info_new(filename.c_str()), g_object_unref);
+  if (!info || g_desktop_app_info_get_is_hidden(info.get())) return {};
+  auto *icon = g_app_info_get_icon(G_APP_INFO(info.get()));
+  if (G_IS_THEMED_ICON(icon)) {
+    for (auto names = g_themed_icon_get_names(G_THEMED_ICON(icon)); *names != nullptr; ++names)
+      if (auto image = load_icon(*names)) return image;
+  } else if (G_IS_FILE_ICON(icon)) {
+    const std::unique_ptr<gchar, decltype(&g_free)>
+        path(g_file_get_path(g_file_icon_get_file(G_FILE_ICON(icon))), g_free);
+    return load_icon(path.get());
+  }
+  return {};
 }
 
 }  // namespace plainroot::notifications
