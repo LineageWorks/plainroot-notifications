@@ -26,7 +26,7 @@ static int invoked(sd_bus_message *message, void *data, sd_bus_error *error) {
 int main(int argc, char **argv) {
   if (argc != 2) return 2;
   const bool resident = strcmp(argv[1], "resident") == 0;
-  const char *key = resident ? "default" : "open";
+  const char *key = resident ? "default" : "plainroot-history-open";
   struct Action action = {.key = key};
   sd_bus *bus = NULL;
   sd_bus_message *reply = NULL;
@@ -38,7 +38,8 @@ int main(int argc, char **argv) {
     status = sd_bus_call_method(bus, NOTIFICATIONS_INTERFACE, NOTIFICATIONS_PATH,
         NOTIFICATIONS_INTERFACE, "Notify", NULL, &reply, NOTIFICATIONS_REQUEST,
         "", 0U, "", resident ? "Resident fixture" : "Retained action fixture", "",
-        2, key, "Open", 1, "resident", "b", (int)resident, resident ? 1500 : 500);
+        2, key, "Open", 2, "resident", "b", (int)resident,
+        "action-icons", "b", (int)!resident, resident ? 1500 : 500);
   if (status >= 0)
     status = sd_bus_message_read(reply, "u", &action.id) > 0 && action.id != 0 ? 0 : -1;
   sd_bus_message_unref(reply);

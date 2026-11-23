@@ -17,7 +17,7 @@
 namespace plainroot::notifications {
 
 inline constexpr const char *domain = "plainroot-notifications";
-inline constexpr size_t maximum_actions = 32;
+inline constexpr size_t maximum_actions = PLAINROOT_NOTIFICATION_ACTION_LIMIT_V1;
 const char *tr(const char *text);
 
 struct Icon {

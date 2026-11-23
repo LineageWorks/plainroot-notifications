@@ -46,6 +46,7 @@ the popup after invocation unless the notification is resident. On a
 compositor that provides activation tokens, `ActivationToken` arrives
 before `ActionInvoked`. For example,
 `notify-send --action='open=Open' 'Backup complete'` waits for the choice.
+Panel history keeps these actions available while the sender is connected.
 
 The body supports bold, italic, underline, links, and local inline images using the XML-based
 [notification markup subset](https://specifications.freedesktop.org/notification/latest/markup.html).

@@ -5,8 +5,12 @@ from pathlib import Path
 import subprocess
 import sys
 
-from protocol import ICON_COLOR, call, dismiss_history, history, owns_name, write_icon
-from wayland_live import LINK_URI, count_pixels, hypr, image_link_point, link_fixture, wait_for
+from protocol import BUS, ICON_COLOR, call, dismiss_history, history, owns_name, wait_for_output, write_icon
+from wayland_live import (
+    LINK_URI, action_signals, count_pixels, hypr, image_link_point, link_fixture, pixel_center, wait_for,
+)
+
+HISTORY_ACTION_COLOR = bytes((25, 154, 220))
 
 
 def main():
@@ -25,6 +29,15 @@ def main():
     icon = Path(runtime) / "missed notification.svg"
     write_icon(icon)
     rich_body, link_log, panel_env = link_fixture(runtime, "history")
+    action_theme = Path(runtime) / "history-action-theme"
+    action_icons = action_theme / "icons/hicolor/24x24/actions"
+    action_icons.mkdir(parents=True)
+    (action_icons.parent.parent / "index.theme").write_text(
+        "[Icon Theme]\nName=Fixture\nDirectories=24x24/actions\n"
+        "[24x24/actions]\nSize=24\nType=Fixed\n", encoding="utf-8")
+    write_icon(action_icons / "plainroot-history-open.svg", HISTORY_ACTION_COLOR)
+    panel_env["XDG_DATA_DIRS"] = str(action_theme) + ":" + os.environ.get(
+        "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
 
     def layer(namespace):
         return next((entry for entry in hypr("layers")[monitor["name"]]["levels"]["2"]
@@ -114,6 +127,35 @@ def main():
                     dismiss_history(rich_id)
                     wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
                              "linked history entry did not clear")
+                    with subprocess.Popen(
+                        ["dbus-monitor", "--session", "--monitor", f"type='signal',interface='{BUS}'"],
+                        stdout=subprocess.PIPE,
+                    ) as wire:
+                        try:
+                            wait_for_output(wire, "member=NameAcquired")
+                            with subprocess.Popen(
+                                [notifications / "plainroot-notification-action-fixture", "retained"],
+                                stdout=subprocess.PIPE, text=True,
+                            ) as sender:
+                                try:
+                                    wait_for(lambda: "plainroot-history-open" in history("Entries5"),
+                                             "the sender action was lost after the popup timed out")
+                                    point = wait_for(lambda: pixel_center(menu_geometry(),
+                                        lambda rgb: rgb == HISTORY_ACTION_COLOR),
+                                        "the retained action icon did not render")
+                                    click(*point)
+                                    response, _ = sender.communicate(timeout=5)
+                                    id_text, key = response.splitlines()
+                                    assert key == "plainroot-history-open" and sender.returncode == 0
+                                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                                             "invoking the retained action did not clear its history")
+                                finally:
+                                    if sender.poll() is None:
+                                        sender.terminate()
+                        finally:
+                            wire.terminate()
+                        wire_output, _ = wire.communicate(timeout=4)
+                        action_signals(wire_output.decode(), int(id_text), key)
                     expire("Missed notification", "A wrapped message. إشعار התראה " * 8,
                            app_icon=icon.as_uri())
                     assert "Missed notification" in history()

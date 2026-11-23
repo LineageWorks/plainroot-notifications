@@ -22,7 +22,7 @@ protocol test fixtures.
    icon fallback, optional sender label, category parsing, and the paired
    `x`/`y` hints. Constrain placement to the selected output. Retain existing
    handling of urgency, transient notifications, and legacy image hints.
-4. **Retention.** Add `resident` action behavior and a notification lifecycle
+4. **Retention (delivered).** Add `resident` action behavior and a notification lifecycle
    that supports `persistence`. Keep explicit dismissal and sender recall
    coupled to the live notification ID. Verify expiry, retained history,
    daemon restart, transient entries, and action delivery at each state.

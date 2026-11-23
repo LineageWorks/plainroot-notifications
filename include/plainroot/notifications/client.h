@@ -106,7 +106,10 @@ PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notification_markup_visit_v2(const char *body, size_t length,
                                      plainroot_notification_markup_v2_fn visit, void *user_data);
 
-enum { PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1 = 64 };
+enum {
+  PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1 = 64,
+  PLAINROOT_NOTIFICATION_ACTION_LIMIT_V1 = 32,
+};
 
 typedef struct plainroot_notification_history_watch plainroot_notification_history_watch;
 
@@ -178,6 +181,32 @@ typedef void (*plainroot_notification_history_changed_v4_fn)(
 PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
 plainroot_notification_history_watch_create_v4(
     plainroot_notification_history_changed_v4_fn changed, void *user_data);
+
+typedef struct {
+  const char *key;
+  const char *label;
+} plainroot_notification_history_action_v1;
+
+typedef struct {
+  plainroot_notification_history_entry_v4 base;
+  const plainroot_notification_history_action_v1 *actions;
+  size_t action_count;
+  uint32_t action_icons;
+} plainroot_notification_history_entry_v5;
+
+typedef void (*plainroot_notification_history_changed_v5_fn)(
+    void *user_data, const plainroot_notification_history_entry_v5 *entries, size_t count);
+
+/* V5 also delivers actions from live history entries. Action keys and labels
+ * are borrowed for the duration of the snapshot callback. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v5(
+    plainroot_notification_history_changed_v5_fn changed, void *user_data);
+/* Queue an action from the latest snapshot. A compositor token is optional. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_history_invoke_v1(
+    plainroot_notification_history_watch *watch, uint32_t id, const char *key,
+    const char *activation_token);
 
 /* Queue a dismissal on the creating thread for an ID from this watch's latest
  * snapshot. The daemon publishes the resulting list normally. This is a
