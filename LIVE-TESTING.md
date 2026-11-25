@@ -31,7 +31,7 @@ forwarding through the recipes and localization wrapper.
 dbus-run-session -- bash -e <<'SH'
 export PLAINROOT_REBUILD=0
 ./scripts/run-localized.sh en "$PWD/build/plainroot-notifications/po" \
-  ./build/plainroot-notifications/plainroot-notificationsd --headless &
+  ./build/plainroot-notifications/plainroot-notificationsd --run --headless &
 daemon=$!
 trap 'kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true' EXIT
 
@@ -195,7 +195,7 @@ argument_monitor=$!
 | Critical urgency | Send with `--urgency critical`, wait at least 10 seconds, then dismiss. | The popup persists until dismissal. |
 | Pending notifications | Send two indefinite messages, then dismiss the newer popup. | The newer message appears first and the older active message becomes visible again. |
 | Duplicate close | Close an ID twice. | The first close succeeds and the second returns an error. |
-| Competing server | Attempt to start a second `plainroot-notificationsd` on the same private bus. | The second daemon exits with an error and the original daemon still handles the next send. |
+| Competing server | Start a second `plainroot-notificationsd --run` on the same private bus. | The second daemon exits with an error and the original daemon still handles the next send. |
 
 Use `kill "$signal_monitor"` or `kill "$argument_monitor"` after the
 monitoring checks, then exit the staged shell.

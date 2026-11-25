@@ -94,7 +94,7 @@ def main():
 
             daemon_env = dict(os.environ, XDG_STATE_HOME=str(Path(runtime) / "notification-history-state"))
             with subprocess.Popen([locale, language, notifications / "po",
-                                   notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
+                                   notifications / "plainroot-notificationsd", "--run"], env=daemon_env) as daemon:
                 try:
                     wait_for(owns_name, "daemon did not start")
                     plain_id = send(800, "Missed notification", "Markup history sample",

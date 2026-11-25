@@ -1,5 +1,6 @@
 #include "notifications.hpp"
 #include "bus_watch.h"
+#include "daemon_control.hpp"
 #include "protocol.h"
 #include "retention.hpp"
 
@@ -18,6 +19,7 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <string_view>
 
 namespace plainroot::notifications {
 
@@ -210,6 +212,7 @@ class Daemon {
     if (loop_ != nullptr) g_main_loop_unref(loop_);
     sd_bus_slot_unref(slot_);
     sd_bus_slot_unref(history_slot_);
+    sd_bus_slot_unref(control_slot_);
     sd_bus_slot_unref(owner_slot_);
     sd_bus_flush_close_unref(bus_);
   }
@@ -222,6 +225,9 @@ class Daemon {
     if (status < 0) return status;
     status = sd_bus_add_object_vtable(bus_, &history_slot_, NOTIFICATIONS_PATH,
                                      NOTIFICATION_HISTORY_INTERFACE, history_vtable_, this);
+    if (status < 0) return status;
+    status = sd_bus_add_object_vtable(bus_, &control_slot_, NOTIFICATION_CONTROL_PATH,
+                                     NOTIFICATION_CONTROL_INTERFACE, control_vtable_, this);
     if (status < 0) return status;
     status = sd_bus_request_name(bus_, NOTIFICATIONS_INTERFACE, 0);
     if (status < 0) return status;
@@ -277,7 +283,8 @@ class Daemon {
           static_cast<Daemon *>(data)->refresh_later();
         }, this) != PLAINROOT_TOOLKIT_RESULT_OK)
       return -EIO;
-    return 0;
+    status = sd_bus_request_name(bus_, NOTIFICATION_CONTROL_NAME, 0);
+    return status < 0 ? status : 0;
   }
 
   int run(char *error, size_t capacity) {
@@ -713,12 +720,14 @@ class Daemon {
 
   static const sd_bus_vtable vtable_[];
   static const sd_bus_vtable history_vtable_[];
+  static const sd_bus_vtable control_vtable_[];
   plainroot_toolkit_application *application_;
   GMainLoop *loop_;
   PopupStack popups_;
   sd_bus *bus_ = nullptr;
   sd_bus_slot *slot_ = nullptr;
   sd_bus_slot *history_slot_ = nullptr;
+  sd_bus_slot *control_slot_ = nullptr;
   sd_bus_slot *owner_slot_ = nullptr;
   GSource *watch_ = nullptr;
   std::list<Notification> notifications_;
@@ -765,6 +774,17 @@ const sd_bus_vtable Daemon::history_vtable_[]{
     SD_BUS_VTABLE_END,
 };
 
+const sd_bus_vtable Daemon::control_vtable_[]{
+    SD_BUS_VTABLE_START(0),
+    SD_BUS_METHOD(NOTIFICATION_CONTROL_STOP, "", "", [](sd_bus_message *message, void *data,
+                                                        sd_bus_error *) {
+      const int result = sd_bus_reply_method_return(message, "");
+      if (result >= 0) static_cast<Daemon *>(data)->quit();
+      return result;
+    }, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_VTABLE_END,
+};
+
 }  // namespace
 }  // namespace plainroot::notifications
 
@@ -775,10 +795,17 @@ int main(int argc, char **argv) {
   locale.struct_size = sizeof(locale);
   plainroot_i18n_initialize_v1(&locale, nullptr, 0);
   plainroot_i18n_bind_domain_v1(domain, nullptr, nullptr, 0);
-  const bool headless = argc == 2 && std::strcmp(argv[1], "--headless") == 0;
-  if (argc > 1 && !headless) {
-    std::puts(tr("Usage: plainroot-notificationsd [--headless]"));
-    return argc == 2 && std::strcmp(argv[1], "--help") == 0 ? 0 : 2;
+  const auto command = argc > 1 ? std::string_view(argv[1]) : std::string_view("--run");
+  if (argc == 2 && command == "--status") return daemon_status();
+  if (argc == 2 && command == "--stop") return stop_daemon();
+  const bool headless = (argc == 2 && command == "--headless") ||
+      (argc == 3 && command == "--run" && std::string_view(argv[2]) == "--headless");
+  if (!headless && !(argc <= 2 && command == "--run")) {
+    const bool help = argc == 2 && command == "--help";
+    std::fprintf(help ? stdout : stderr, "%s\n",
+        tr("Usage: plainroot-notificationsd --run [--headless]\n"
+           "       plainroot-notificationsd --status | --stop"));
+    return help ? 0 : 2;
   }
   plainroot_toolkit_application_options_v1 options{};
   options.struct_size = sizeof(options);

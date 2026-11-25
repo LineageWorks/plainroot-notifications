@@ -1,4 +1,4 @@
 [D-BUS Service]
 Name=org.freedesktop.Notifications
-Exec="@DAEMON@"
+Exec="@DAEMON@" --run
 SystemdService=plainroot-notificationsd.service

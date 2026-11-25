@@ -218,7 +218,7 @@ def main():
         print(f"Coordinate hint placement verified with {len(outputs)} output(s).")
 
     with subprocess.Popen([locale, language, notifications / "po",
-                           notifications / "plainroot-notificationsd"], env=daemon_env) as daemon:
+                           notifications / "plainroot-notificationsd", "--run"], env=daemon_env) as daemon:
         try:
             wait_for(owns_name, "daemon did not acquire the session bus")
             capabilities, = literal_eval(call("GetCapabilities").stdout.strip())

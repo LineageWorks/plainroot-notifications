@@ -15,8 +15,29 @@ msgstr "Закрыть уведомление"
 msgid "Notification"
 msgstr "Уведомление"
 
-msgid "Usage: plainroot-notificationsd [--headless]"
-msgstr "Использование: plainroot-notificationsd [--headless]"
+msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgstr "Использование: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+
+msgid "plainroot-notificationsd is not running."
+msgstr "plainroot-notificationsd не запущен."
+
+msgid "plainroot-notificationsd is running."
+msgstr "plainroot-notificationsd запущен."
+
+msgid "plainroot-notificationsd stopped."
+msgstr "plainroot-notificationsd остановлен."
+
+msgid "Could not connect to the session bus."
+msgstr "Не удалось подключиться к шине сеанса."
+
+msgid "Could not determine the notification daemon status."
+msgstr "Не удалось определить состояние службы уведомлений."
+
+msgid "Could not stop the notification daemon."
+msgstr "Не удалось остановить службу уведомлений."
+
+msgid "The notification daemon did not stop in time."
+msgstr "Служба уведомлений не остановилась вовремя."
 
 msgid "Could not connect to the notification display."
 msgstr "Не удалось подключиться к дисплею для уведомлений."

@@ -57,8 +57,8 @@ import('pkgconfig').generate(notification_ui,
 
 daemon = executable(
   'plainroot-notificationsd',
-  ['src/bus_watch.c', 'src/daemon.cpp', 'src/icon.cpp', 'src/popup.cpp', 'src/retention.cpp',
-   'src/sound.cpp'],
+  ['src/bus_watch.c', 'src/daemon.cpp', 'src/daemon_control.cpp', 'src/icon.cpp', 'src/popup.cpp',
+   'src/retention.cpp', 'src/sound.cpp'],
   include_directories: headers,
   dependencies: [systemd_dep, sqlite_dep, sound_dep, glib_dep, gio_unix_dep, toolkit_dep,
                  ui_dep, i18n_dep, image_dep],

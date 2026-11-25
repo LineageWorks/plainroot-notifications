@@ -4,8 +4,20 @@
 [freedesktop Desktop Notifications 1.3 D-Bus protocol](https://specifications.freedesktop.org/notification/latest/protocol.html).
 Run it in a Wayland session with layer-shell support, or let the installed
 session-bus activation file start it. It acquires the standard service name
-only when the name is available. The daemon can also run with `--headless`
-for protocol tests, with expiration timed from receipt.
+only when the name is available.
+
+```sh
+plainroot-notificationsd --run
+plainroot-notificationsd --run --headless
+plainroot-notificationsd --status
+plainroot-notificationsd --stop
+```
+
+`--run` runs in the foreground. Headless mode serves D-Bus without a display
+and times expiration from receipt. The control commands use the current
+session bus without triggering activation. `--status` returns 0 when
+Plainroot Notifications is running and 3 when it is stopped. `--stop`
+waits for the instance to exit and succeeds if it is already stopped.
 
 The daemon uses the required summary as the heading of a themed popup at
 the upper trailing edge of the first output. An optional body appears below
@@ -112,7 +124,7 @@ a popup cancels its current sound.
 See the [freedesktop coverage plan](SPEC-COVERAGE.md) for the remaining
 protocol and capability milestones.
 
-Build and stage with the desktop workspace. Use `just run-notificationsd`
+Build and stage with the desktop workspace. Use `just run-notificationsd --run`
 and `just run-notify` for build-tree binaries. To test against a private
 nested compositor, run the live fixture from the desktop root.
 

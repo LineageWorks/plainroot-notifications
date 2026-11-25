@@ -71,7 +71,7 @@ def main():
                 wait_for(lambda: socket.exists() and client("info", check=False).returncode == 0,
                          "the isolated PulseAudio server did not start")
                 client("set-default-sink", "notification_test")
-                with subprocess.Popen([daemon], env=env) as service:
+                with subprocess.Popen([daemon, "--run"], env=env) as service:
                     try:
                         wait_for(owns_name, "the notification daemon did not start")
                         assert "'sound'" in call("GetCapabilities").stdout

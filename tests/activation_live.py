@@ -11,6 +11,7 @@ from wayland_live import hypr, wait_for
 
 
 def check_install(prefix):
+    daemon = prefix / "bin/plainroot-notificationsd"
     notifier = prefix / "bin/plainroot-notify"
 
     def popup():
@@ -18,6 +19,9 @@ def check_install(prefix):
                      if entry["namespace"] == "org.plainroot.Notifications"), None)
 
     assert not owns_name(), "the daemon started before a notification requested activation"
+    assert subprocess.run([daemon, "--status"], timeout=4).returncode == 3
+    subprocess.run([daemon, "--stop"], check=True, timeout=4)
+    assert not owns_name(), "daemon control activated the notification service"
     id = int(subprocess.check_output(
         ["notify-send", "--print-id", "--expire-time", "0", "D-Bus activation fixture"], text=True))
     assert id > 0 and owns_name()
@@ -33,6 +37,9 @@ def check_install(prefix):
     assert popup()["address"] == original["address"], "replacement recreated the popup"
     subprocess.run([notifier, "--close", str(id)], check=True)
     wait_for(lambda: not popup(), "the installed client did not close the popup")
+    subprocess.run([daemon, "--status"], check=True, timeout=4)
+    subprocess.run([daemon, "--stop"], check=True, timeout=8)
+    assert not owns_name(), "the installed daemon kept its D-Bus name after stopping"
     print("Installed D-Bus activation, client interoperability, and replacement verified.")
 
 
@@ -47,10 +54,11 @@ def main():
         prefix = scratch / "usr"
         service = prefix / "share/dbus-1/services/org.freedesktop.Notifications.service"
         assert service.is_file()
-        assert (prefix / "share/systemd/user/plainroot-notificationsd.service").is_file()
         descriptor = service.read_text(encoding="utf-8")
         install_path = '/usr/bin/plainroot-notificationsd'
-        assert f'Exec="{install_path}"' in descriptor, descriptor
+        assert f'Exec="{install_path}" --run' in descriptor, descriptor
+        unit = (prefix / "share/systemd/user/plainroot-notificationsd.service").read_text(encoding="utf-8")
+        assert f'ExecStart="{install_path}" --run' in unit, unit
         service.write_text(descriptor.replace(f'Exec="{install_path}"',
             f'Exec="{prefix / "bin/plainroot-notificationsd"}"'), encoding="utf-8")
         lib_dir = next(prefix.rglob("libplainroot-notifications.so.0")).parent

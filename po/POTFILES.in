@@ -1,3 +1,4 @@
 src/daemon.cpp
+src/daemon_control.cpp
 src/notify.c
 src/popup.cpp

@@ -15,8 +15,29 @@ msgstr "סגירת ההתראה"
 msgid "Notification"
 msgstr "התראה"
 
-msgid "Usage: plainroot-notificationsd [--headless]"
-msgstr "שימוש: plainroot-notificationsd [--headless]"
+msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgstr "שימוש: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+
+msgid "plainroot-notificationsd is not running."
+msgstr "השירות plainroot-notificationsd אינו פועל."
+
+msgid "plainroot-notificationsd is running."
+msgstr "השירות plainroot-notificationsd פועל."
+
+msgid "plainroot-notificationsd stopped."
+msgstr "השירות plainroot-notificationsd הופסק."
+
+msgid "Could not connect to the session bus."
+msgstr "החיבור לאפיק ההפעלה נכשל."
+
+msgid "Could not determine the notification daemon status."
+msgstr "לא ניתן לקבוע את מצב שירות ההתראות."
+
+msgid "Could not stop the notification daemon."
+msgstr "לא ניתן להפסיק את שירות ההתראות."
+
+msgid "The notification daemon did not stop in time."
+msgstr "שירות ההתראות לא הופסק בזמן."
 
 msgid "Could not connect to the notification display."
 msgstr "לא ניתן להתחבר לתצוגת ההתראות."

@@ -10,6 +10,7 @@ import tempfile
 import time
 
 BUS = "org.freedesktop.Notifications"
+CONTROL = "org.plainroot.Notifications"
 PATH = "/org/freedesktop/Notifications"
 HISTORY = "org.plainroot.Notifications.History1"
 ICON_COLOR = bytes((246, 12, 164))
@@ -108,11 +109,11 @@ def call(method, *arguments, check=True):
     )
 
 
-def owns_name():
+def owns_name(name=BUS):
     result = subprocess.check_output(
         ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
          "--object-path", "/org/freedesktop/DBus", "--method",
-         "org.freedesktop.DBus.NameHasOwner", BUS], text=True,
+         "org.freedesktop.DBus.NameHasOwner", name], text=True,
     )
     return result.strip() == "(true,)"
 
@@ -168,7 +169,8 @@ def wait_for_output(monitor, fragment):
 
 def wait_for_owner(service):
     for _ in range(80):
-        if owns_name():
+        if owns_name(CONTROL):
+            assert owns_name()
             return
         assert service.poll() is None
         time.sleep(0.05)
@@ -177,18 +179,26 @@ def wait_for_owner(service):
 
 def main():
     daemon, notifier, *ctl = sys.argv[1:]
+    help_text = subprocess.check_output([daemon, "--help"], text=True)
+    assert all(flag in help_text for flag in ("--run", "--headless", "--status", "--stop"))
+    for args in (("--status", "--headless"), ("--stop", "--run"), ("--run", "--bogus")):
+        assert subprocess.run([daemon, *args], capture_output=True, timeout=4).returncode == 2
+    assert subprocess.run([daemon, "--status"], capture_output=True, timeout=4).returncode == 3
+    subprocess.run([daemon, "--stop"], check=True, capture_output=True, timeout=4)
+    assert not owns_name()
     with (tempfile.TemporaryDirectory() as data_home,
-          subprocess.Popen([daemon, "--headless"],
+          subprocess.Popen([daemon, "--run", "--headless"],
                            env=dict(os.environ, XDG_DATA_HOME=data_home,
                                     XDG_STATE_HOME=data_home)) as service):
         try:
             wait_for_owner(service)
+            subprocess.run([daemon, "--status"], check=True, capture_output=True, timeout=4)
             assert subprocess.run([notifier, ""], capture_output=True).returncode == 2
             info = call("GetServerInformation")
             assert "PlainrootDE Notifications" in info.stdout and "'1.3'" in info.stdout
             assert call("GetCapabilities").stdout.strip() == "(@as [],)"
             assert history().strip() == "(<@a(uss) []>,)"
-            second = subprocess.run([daemon, "--headless"], capture_output=True, timeout=4)
+            second = subprocess.run([daemon, "--run", "--headless"], capture_output=True, timeout=4)
             assert second.returncode == 1, second
             with launch_monitor() as monitor:
                 try:
@@ -262,8 +272,11 @@ def main():
 
                     restored = int(subprocess.check_output(
                         [notifier, "--print-id", "--expire-time", "0", "Recover on restart"], text=True))
-                    service.terminate()
+                    subprocess.run([daemon, "--stop"], check=True, capture_output=True, timeout=8)
                     assert service.wait(timeout=4) == 0
+                    assert not owns_name() and not owns_name(CONTROL)
+                    assert subprocess.run([daemon, "--status"], capture_output=True,
+                                          timeout=4).returncode == 3
                     with subprocess.Popen([daemon, "--headless"], env=dict(
                         os.environ, XDG_DATA_HOME=data_home, XDG_STATE_HOME=data_home,
                     )) as restarted:

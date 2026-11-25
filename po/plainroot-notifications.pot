@@ -15,7 +15,28 @@ msgstr ""
 msgid "Notification"
 msgstr ""
 
-msgid "Usage: plainroot-notificationsd [--headless]"
+msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgstr ""
+
+msgid "plainroot-notificationsd is not running."
+msgstr ""
+
+msgid "plainroot-notificationsd is running."
+msgstr ""
+
+msgid "plainroot-notificationsd stopped."
+msgstr ""
+
+msgid "Could not connect to the session bus."
+msgstr ""
+
+msgid "Could not determine the notification daemon status."
+msgstr ""
+
+msgid "Could not stop the notification daemon."
+msgstr ""
+
+msgid "The notification daemon did not stop in time."
 msgstr ""
 
 msgid "Could not connect to the notification display."

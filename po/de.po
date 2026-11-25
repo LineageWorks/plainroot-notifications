@@ -15,8 +15,29 @@ msgstr "Benachrichtigung schließen"
 msgid "Notification"
 msgstr "Benachrichtigung"
 
-msgid "Usage: plainroot-notificationsd [--headless]"
-msgstr "Aufruf: plainroot-notificationsd [--headless]"
+msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgstr "Aufruf: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+
+msgid "plainroot-notificationsd is not running."
+msgstr "plainroot-notificationsd läuft nicht."
+
+msgid "plainroot-notificationsd is running."
+msgstr "plainroot-notificationsd läuft."
+
+msgid "plainroot-notificationsd stopped."
+msgstr "plainroot-notificationsd wurde beendet."
+
+msgid "Could not connect to the session bus."
+msgstr "Verbindung zum Sitzungsbus fehlgeschlagen."
+
+msgid "Could not determine the notification daemon status."
+msgstr "Der Status des Benachrichtigungsdienstes konnte nicht ermittelt werden."
+
+msgid "Could not stop the notification daemon."
+msgstr "Der Benachrichtigungsdienst konnte nicht beendet werden."
+
+msgid "The notification daemon did not stop in time."
+msgstr "Der Benachrichtigungsdienst wurde nicht rechtzeitig beendet."
 
 msgid "Could not connect to the notification display."
 msgstr "Verbindung zur Anzeige für Benachrichtigungen fehlgeschlagen."
