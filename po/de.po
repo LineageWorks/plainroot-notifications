@@ -15,8 +15,21 @@ msgstr "Benachrichtigung schließen"
 msgid "Notification"
 msgstr "Benachrichtigung"
 
-msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
-msgstr "Aufruf: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgid "Usage: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+msgstr "Aufruf: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+
+msgid "Set XDG_RUNTIME_DIR to run the notification daemon in the background."
+msgstr "Setzen Sie XDG_RUNTIME_DIR, um den Benachrichtigungsdienst im Hintergrund auszuführen."
+
+msgid "Could not open streams for the background notification daemon."
+msgstr "Die Datenströme für den Benachrichtigungsdienst im Hintergrund konnten nicht geöffnet werden."
+
+msgid "Could not detach the notification daemon."
+msgstr "Der Benachrichtigungsdienst konnte nicht vom Terminal getrennt werden."
+
+#, c-format
+msgid "Could not start the background notification daemon. See %s."
+msgstr "Der Benachrichtigungsdienst konnte nicht im Hintergrund gestartet werden. Siehe %s."
 
 msgid "plainroot-notificationsd is not running."
 msgstr "plainroot-notificationsd läuft nicht."

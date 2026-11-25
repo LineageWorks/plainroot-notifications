@@ -785,36 +785,16 @@ const sd_bus_vtable Daemon::control_vtable_[]{
     SD_BUS_VTABLE_END,
 };
 
-}  // namespace
-}  // namespace plainroot::notifications
-
-int main(int argc, char **argv) {
-  using namespace plainroot::notifications;
+int run_daemon(bool no_display, int ready_fd = -1) {
   std::array<char, 512> error{};
-  plainroot_i18n_options_v1 locale{};
-  locale.struct_size = sizeof(locale);
-  plainroot_i18n_initialize_v1(&locale, nullptr, 0);
-  plainroot_i18n_bind_domain_v1(domain, nullptr, nullptr, 0);
-  const auto command = argc > 1 ? std::string_view(argv[1]) : std::string_view("--run");
-  if (argc == 2 && command == "--status") return daemon_status();
-  if (argc == 2 && command == "--stop") return stop_daemon();
-  const bool headless = (argc == 2 && command == "--headless") ||
-      (argc == 3 && command == "--run" && std::string_view(argv[2]) == "--headless");
-  if (!headless && !(argc <= 2 && command == "--run")) {
-    const bool help = argc == 2 && command == "--help";
-    std::fprintf(help ? stdout : stderr, "%s\n",
-        tr("Usage: plainroot-notificationsd --run [--headless]\n"
-           "       plainroot-notificationsd --status | --stop"));
-    return help ? 0 : 2;
-  }
   plainroot_toolkit_application_options_v1 options{};
   options.struct_size = sizeof(options);
   options.flags = PLAINROOT_TOOLKIT_APPLICATION_KEEP_ALIVE;
   const auto application = std::unique_ptr<plainroot_toolkit_application,
       decltype(&plainroot_toolkit_application_destroy)>(
-      headless ? nullptr : plainroot_toolkit_application_create_v1(&options, error.data(), error.size()),
+      no_display ? nullptr : plainroot_toolkit_application_create_v1(&options, error.data(), error.size()),
       plainroot_toolkit_application_destroy);
-  if (!headless && !application) {
+  if (!no_display && !application) {
     std::fprintf(stderr, "%s %s\n", tr("Could not connect to the notification display."), error.data());
     return 1;
   }
@@ -825,9 +805,34 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%s %s\n", tr("Could not start the notification daemon."), std::strerror(-status));
     return 1;
   }
+  if (!announce_daemon_ready(ready_fd)) return 1;
   if (daemon.run(error.data(), error.size()) != 0) {
     std::fprintf(stderr, "%s %s\n", tr("The notification daemon stopped."), error.data());
     return 1;
   }
   return 0;
+}
+
+}  // namespace
+}  // namespace plainroot::notifications
+
+int main(int argc, char **argv) {
+  using namespace plainroot::notifications;
+  plainroot_i18n_options_v1 locale{};
+  locale.struct_size = sizeof(locale);
+  plainroot_i18n_initialize_v1(&locale, nullptr, 0);
+  plainroot_i18n_bind_domain_v1(domain, nullptr, nullptr, 0);
+  const auto command = argc > 1 ? std::string_view(argv[1]) : std::string_view("--run");
+  if (argc == 2 && command == "--status") return daemon_status();
+  if (argc == 2 && command == "--stop") return stop_daemon();
+  const auto option = argc == 3 && command == "--run" ? std::string_view(argv[2])
+      : argc == 2 && command == "--headless" ? command : std::string_view{};
+  if (option == "--headless") return run_detached([](int fd) { return run_daemon(false, fd); });
+  if (option == "--no-display") return run_daemon(true);
+  if (argc <= 2 && command == "--run") return run_daemon(false);
+  const bool help = argc == 2 && command == "--help";
+  std::fprintf(help ? stdout : stderr, "%s\n",
+      tr("Usage: plainroot-notificationsd --run [--headless | --no-display]\n"
+         "       plainroot-notificationsd --status | --stop"));
+  return help ? 0 : 2;
 }

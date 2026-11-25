@@ -31,7 +31,7 @@ forwarding through the recipes and localization wrapper.
 dbus-run-session -- bash -e <<'SH'
 export PLAINROOT_REBUILD=0
 ./scripts/run-localized.sh en "$PWD/build/plainroot-notifications/po" \
-  ./build/plainroot-notifications/plainroot-notificationsd --run --headless &
+  ./build/plainroot-notifications/plainroot-notificationsd --run --no-display &
 daemon=$!
 trap 'kill "$daemon" 2>/dev/null || true; wait "$daemon" 2>/dev/null || true' EXIT
 
@@ -126,7 +126,9 @@ PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \
 The automated install fixture installs the notification package into a
 temporary prefix. It checks the service descriptors and has `notify-send`
 activate the installed daemon from a private D-Bus session. The installed
-Plainroot client then replaces and closes the same popup.
+Plainroot client then replaces and closes the same popup. The fixture also
+starts a detached daemon with `--run --headless`, verifies that it displays
+a notification, and stops it with `--stop`.
 
 ```sh
 PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \

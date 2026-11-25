@@ -15,8 +15,21 @@ msgstr "סגירת ההתראה"
 msgid "Notification"
 msgstr "התראה"
 
-msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
-msgstr "שימוש: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgid "Usage: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+msgstr "שימוש: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+
+msgid "Set XDG_RUNTIME_DIR to run the notification daemon in the background."
+msgstr "יש להגדיר את XDG_RUNTIME_DIR כדי להפעיל את שירות ההתראות ברקע."
+
+msgid "Could not open streams for the background notification daemon."
+msgstr "לא ניתן לפתוח את הזרמים עבור שירות ההתראות ברקע."
+
+msgid "Could not detach the notification daemon."
+msgstr "לא ניתן לנתק את שירות ההתראות מהמסוף."
+
+#, c-format
+msgid "Could not start the background notification daemon. See %s."
+msgstr "לא ניתן להפעיל את שירות ההתראות ברקע. הפרטים מופיעים ב־%s."
 
 msgid "plainroot-notificationsd is not running."
 msgstr "השירות plainroot-notificationsd אינו פועל."

@@ -15,7 +15,20 @@ msgstr ""
 msgid "Notification"
 msgstr ""
 
-msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgid "Usage: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+msgstr ""
+
+msgid "Set XDG_RUNTIME_DIR to run the notification daemon in the background."
+msgstr ""
+
+msgid "Could not open streams for the background notification daemon."
+msgstr ""
+
+msgid "Could not detach the notification daemon."
+msgstr ""
+
+#, c-format
+msgid "Could not start the background notification daemon. See %s."
 msgstr ""
 
 msgid "plainroot-notificationsd is not running."

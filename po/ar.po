@@ -15,8 +15,21 @@ msgstr "إغلاق الإشعار"
 msgid "Notification"
 msgstr "إشعار"
 
-msgid "Usage: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
-msgstr "الاستخدام: plainroot-notificationsd --run [--headless]\n       plainroot-notificationsd --status | --stop"
+msgid "Usage: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+msgstr "الاستخدام: plainroot-notificationsd --run [--headless | --no-display]\n       plainroot-notificationsd --status | --stop"
+
+msgid "Set XDG_RUNTIME_DIR to run the notification daemon in the background."
+msgstr "اضبط XDG_RUNTIME_DIR لتشغيل خدمة الإشعارات في الخلفية."
+
+msgid "Could not open streams for the background notification daemon."
+msgstr "تعذّر فتح تدفقات خدمة الإشعارات في الخلفية."
+
+msgid "Could not detach the notification daemon."
+msgstr "تعذّر فصل خدمة الإشعارات عن الطرفية."
+
+#, c-format
+msgid "Could not start the background notification daemon. See %s."
+msgstr "تعذّر تشغيل خدمة الإشعارات في الخلفية. راجع %s."
 
 msgid "plainroot-notificationsd is not running."
 msgstr "خدمة plainroot-notificationsd متوقفة."

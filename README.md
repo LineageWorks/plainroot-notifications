@@ -9,15 +9,18 @@ only when the name is available.
 ```sh
 plainroot-notificationsd --run
 plainroot-notificationsd --run --headless
+plainroot-notificationsd --run --no-display
 plainroot-notificationsd --status
 plainroot-notificationsd --stop
 ```
 
-`--run` runs in the foreground. Headless mode serves D-Bus without a display
+`--run` runs in the foreground. `--run --headless` starts the Wayland daemon
+in the background and writes logs to `$XDG_RUNTIME_DIR/plainroot-notificationsd.log`.
+`--run --no-display` serves D-Bus in the foreground without a display
 and times expiration from receipt. The control commands use the current
 session bus without triggering activation. `--status` returns 0 when
 Plainroot Notifications is running and 3 when it is stopped. `--stop`
-waits for the instance to exit and succeeds if it is already stopped.
+waits for the instance to disconnect from D-Bus and succeeds if it is already stopped.
 
 The daemon uses the required summary as the heading of a themed popup at
 the upper trailing edge of the first output. An optional body appears below

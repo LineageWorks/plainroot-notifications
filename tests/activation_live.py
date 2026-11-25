@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-from protocol import call, owns_name
+from protocol import CONTROL, call, owns_name, returned_id
 from wayland_live import hypr, wait_for
 
 
@@ -41,6 +41,23 @@ def check_install(prefix):
     subprocess.run([daemon, "--stop"], check=True, timeout=8)
     assert not owns_name(), "the installed daemon kept its D-Bus name after stopping"
     print("Installed D-Bus activation, client interoperability, and replacement verified.")
+
+    try:
+        subprocess.run([daemon, "--run", "--headless"], check=True, capture_output=True, timeout=12)
+        subprocess.run([daemon, "--status"], check=True, timeout=4)
+        owner_pid = returned_id(subprocess.check_output(
+            ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+             "--object-path", "/org/freedesktop/DBus", "--method",
+             "org.freedesktop.DBus.GetConnectionUnixProcessID", CONTROL], text=True))
+        assert os.getsid(owner_pid) == owner_pid, "the background process shares the launcher's session"
+        assert int(subprocess.check_output(
+            [notifier, "--print-id", "--expire-time", "0", "Detached fixture"], text=True)) > 0
+        wait_for(popup, "the background daemon did not display a notification")
+    finally:
+        subprocess.run([daemon, "--stop"], check=True, timeout=8)
+    assert not owns_name()
+    wait_for(lambda: not popup(), "the background daemon left a popup open")
+    print("Detached startup, Wayland popups, and shutdown verified.")
 
 
 def main():

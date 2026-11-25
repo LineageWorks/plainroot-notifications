@@ -180,14 +180,21 @@ def wait_for_owner(service):
 def main():
     daemon, notifier, *ctl = sys.argv[1:]
     help_text = subprocess.check_output([daemon, "--help"], text=True)
-    assert all(flag in help_text for flag in ("--run", "--headless", "--status", "--stop"))
+    assert all(flag in help_text for flag in ("--run", "--headless", "--no-display", "--status", "--stop"))
     for args in (("--status", "--headless"), ("--stop", "--run"), ("--run", "--bogus")):
         assert subprocess.run([daemon, *args], capture_output=True, timeout=4).returncode == 2
     assert subprocess.run([daemon, "--status"], capture_output=True, timeout=4).returncode == 3
     subprocess.run([daemon, "--stop"], check=True, capture_output=True, timeout=4)
     assert not owns_name()
+    with tempfile.TemporaryDirectory() as runtime:
+        env = dict(os.environ, XDG_RUNTIME_DIR=runtime,
+                   WAYLAND_DISPLAY=str(Path(runtime) / "missing-wayland-socket"))
+        failed = subprocess.run([daemon, "--run", "--headless"], env=env, capture_output=True, timeout=4)
+        assert failed.returncode == 1, failed
+        assert (Path(runtime) / "plainroot-notificationsd.log").stat().st_size > 0
+        assert not owns_name() and not owns_name(CONTROL)
     with (tempfile.TemporaryDirectory() as data_home,
-          subprocess.Popen([daemon, "--run", "--headless"],
+          subprocess.Popen([daemon, "--run", "--no-display"],
                            env=dict(os.environ, XDG_DATA_HOME=data_home,
                                     XDG_STATE_HOME=data_home)) as service):
         try:
@@ -198,7 +205,7 @@ def main():
             assert "PlainrootDE Notifications" in info.stdout and "'1.3'" in info.stdout
             assert call("GetCapabilities").stdout.strip() == "(@as [],)"
             assert history().strip() == "(<@a(uss) []>,)"
-            second = subprocess.run([daemon, "--run", "--headless"], capture_output=True, timeout=4)
+            second = subprocess.run([daemon, "--run", "--no-display"], capture_output=True, timeout=4)
             assert second.returncode == 1, second
             with launch_monitor() as monitor:
                 try:
@@ -277,7 +284,7 @@ def main():
                     assert not owns_name() and not owns_name(CONTROL)
                     assert subprocess.run([daemon, "--status"], capture_output=True,
                                           timeout=4).returncode == 3
-                    with subprocess.Popen([daemon, "--headless"], env=dict(
+                    with subprocess.Popen([daemon, "--run", "--no-display"], env=dict(
                         os.environ, XDG_DATA_HOME=data_home, XDG_STATE_HOME=data_home,
                     )) as restarted:
                         try:
