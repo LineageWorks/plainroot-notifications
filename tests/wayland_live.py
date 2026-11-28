@@ -110,7 +110,8 @@ def main():
     root = Path(__file__).resolve().parents[2]
     notifications = build / "plainroot-notifications"
     locale = root / "scripts/run-localized.sh"
-    pointer = build / "plainroot-editor/plainroot-editor-virtual-pointer"
+    consumers_build = Path(os.environ["PLAINROOT_CONSUMERS_BUILD_ROOT"])
+    pointer = consumers_build / "plainroot-editor/plainroot-editor-virtual-pointer"
     outputs = hypr("monitors")
     output = outputs[0]
     width, height = output["width"], output["height"]

@@ -21,7 +21,8 @@ def main():
     notifications = build / "plainroot-notifications"
     panel_build = build / "plainroot-panel"
     locale = root / "scripts/run-localized.sh"
-    pointer = build / "plainroot-editor/plainroot-editor-virtual-pointer"
+    consumers_build = Path(os.environ["PLAINROOT_CONSUMERS_BUILD_ROOT"])
+    pointer = consumers_build / "plainroot-editor/plainroot-editor-virtual-pointer"
     monitor = hypr("monitors")[0]
     width, height = monitor["width"], monitor["height"]
     rtl = language in ("ar", "he")
