@@ -96,8 +96,10 @@ test('freedesktop notification protocol and notifier',
      timeout: 20)
 
 markup_test = executable('plainroot-notification-markup-test', 'tests/markup_test.cpp',
-                         include_directories: headers, link_with: client)
+                         include_directories: headers, link_with: client,
+  build_by_default: get_option('build_tests'))
 test('notification markup and plain text fallback', markup_test)
 
 executable('plainroot-notification-action-fixture', 'tests/action_fixture.c',
-           dependencies: systemd_dep)
+           dependencies: systemd_dep,
+  build_by_default: get_option('build_tests'))
