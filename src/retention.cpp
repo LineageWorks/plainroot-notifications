@@ -6,6 +6,7 @@
 #include <glib.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <memory>
 #include <utility>
 
@@ -54,8 +55,8 @@ std::vector<Action> read_actions(sqlite3_stmt *statement, int column) {
 bool write_entry(sqlite3 *db, const Notification &notice, const std::string &bus_id) {
   constexpr auto sql =
       "INSERT OR REPLACE INTO notifications (id,bus,sender,summary,body,application,desktop_entry,"
-      "category,urgency,resident,action_icons,icon_width,icon_height,icon,actions) "
-      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)";
+      "category,urgency,resident,action_icons,icon_width,icon_height,icon,actions,received,unread) "
+      "VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)";
   auto statement = prepare(db, sql);
   if (!statement) return false;
   GVariantBuilder builder;
@@ -82,6 +83,8 @@ bool write_entry(sqlite3 *db, const Notification &notice, const std::string &bus
               icon ? icon->rgba.size() : 0, SQLITE_STATIC) == SQLITE_OK &&
       sqlite3_bind_blob(stmt, 15, g_variant_get_data(actions.get()),
               g_variant_get_size(actions.get()), SQLITE_TRANSIENT) == SQLITE_OK &&
+      sqlite3_bind_int64(stmt, 16, notice.timestamp) == SQLITE_OK &&
+      sqlite3_bind_int(stmt, 17, notice.unread) == SQLITE_OK &&
       sqlite3_step(stmt) == SQLITE_DONE;
 }
 
@@ -104,7 +107,7 @@ bool NotificationStore::open(std::string bus_id) {
       "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY, bus TEXT, sender TEXT,"
       "summary TEXT, body TEXT, application TEXT, desktop_entry TEXT, category TEXT, urgency INTEGER,"
       "resident INTEGER, action_icons INTEGER, icon_width INTEGER, icon_height INTEGER, icon BLOB,"
-      "actions BLOB);"
+      "actions BLOB,received INTEGER NOT NULL DEFAULT 0,unread INTEGER NOT NULL DEFAULT 1);"
       "COMMIT;";
   const auto *state_home = g_getenv("XDG_STATE_HOME");
   const std::unique_ptr<gchar, decltype(&g_free)> directory(
@@ -122,6 +125,15 @@ bool NotificationStore::open(std::string bus_id) {
     sqlite3_close(db);
     return false;
   }
+  const auto ensure_column = [&](const char *name, const char *migration) {
+    return sqlite3_table_column_metadata(db, nullptr, "notifications", name,
+               nullptr, nullptr, nullptr, nullptr, nullptr) == SQLITE_OK || exec(db, migration);
+  };
+  if (!ensure_column("received", "ALTER TABLE notifications ADD COLUMN received INTEGER NOT NULL DEFAULT 0") ||
+      !ensure_column("unread", "ALTER TABLE notifications ADD COLUMN unread INTEGER NOT NULL DEFAULT 1")) {
+    sqlite3_close(db);
+    return false;
+  }
   db_ = db;
   bus_id_ = std::move(bus_id);
   return true;
@@ -134,7 +146,7 @@ bool NotificationStore::read(uint32_t &sequence, std::list<Notification> &entrie
   if (saved < 0 || saved > UINT32_MAX) return false;
   auto rows = prepare(db_,
       "SELECT id,bus,sender,summary,body,application,desktop_entry,category,urgency,resident,"
-      "action_icons,icon_width,icon_height,icon,actions FROM notifications ORDER BY id DESC LIMIT 64");
+      "action_icons,icon_width,icon_height,icon,actions,received,unread FROM notifications ORDER BY id DESC LIMIT 64");
   if (!rows) return false;
   auto *stmt = rows.get();
   std::list<Notification> result;
@@ -167,6 +179,8 @@ bool NotificationStore::read(uint32_t &sequence, std::list<Notification> &entrie
     if (icon && width > 0 && width <= extent && height > 0 && height <= extent &&
         sqlite3_column_bytes(stmt, 13) == width * height * 4)
       notice.icon = copy_icon(width, height, size_t(width) * 4, 4, icon);
+    notice.timestamp = std::max<sqlite3_int64>(0, sqlite3_column_int64(stmt, 15));
+    notice.unread = sqlite3_column_int(stmt, 16) != 0;
     notice.shown = true;
   }
   if (status != SQLITE_DONE) return false;
@@ -185,6 +199,10 @@ bool NotificationStore::write(uint32_t sequence, const Notification &notice) {
   if (stored && exec(db_, "COMMIT")) return true;
   (void)exec(db_, "ROLLBACK");
   return false;
+}
+
+bool NotificationStore::mark_read() {
+  return exec(db_, "UPDATE notifications SET unread=0 WHERE unread<>0");
 }
 
 bool NotificationStore::remove(uint32_t id) {

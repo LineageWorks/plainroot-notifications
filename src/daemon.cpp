@@ -20,17 +20,27 @@
 #include <list>
 #include <memory>
 #include <string_view>
+#include <tuple>
+#include <utility>
 
 namespace plainroot::notifications {
 
 const char *tr(const char *text) { return plainroot_i18n_gettext_v1(domain, text); }
+
+plainroot_notification_style_v1 Notification::style() const {
+  if (urgency == PLAINROOT_NOTIFICATION_CRITICAL) return PLAINROOT_NOTIFICATION_STYLE_DANGER;
+  if (category == "network.connected" || category == "device.added" ||
+      category == "transfer.complete") return PLAINROOT_NOTIFICATION_STYLE_INFO;
+  return PLAINROOT_NOTIFICATION_STYLE_NORMAL;
+}
 
 void Notification::start_timeout() {
   if (shown) return;
   shown = true;
   if (urgency == PLAINROOT_NOTIFICATION_CRITICAL || timeout_ms == 0) return;
   const auto duration = timeout_ms >= 0 ? timeout_ms
-      : urgency == PLAINROOT_NOTIFICATION_LOW ? 3500 : 6000;
+      : style() == PLAINROOT_NOTIFICATION_STYLE_INFO ? 6000
+      : urgency == PLAINROOT_NOTIFICATION_LOW ? 3000 : 5000;
   deadline = Clock::now() + std::chrono::milliseconds(duration);
 }
 
@@ -194,7 +204,9 @@ class Daemon {
         popups_(application,
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->close(id, 2); },
             [](void *data, uint32_t id) { static_cast<Daemon *>(data)->shown(id); },
-            [](void *data, uint32_t id) { static_cast<Daemon *>(data)->interact(id); },
+            [](void *data, uint32_t id, bool paused) {
+              static_cast<Daemon *>(data)->pause_timeout(id, paused);
+            },
             [](void *data, uint32_t id, const char *key, plainroot_toolkit_window *window) {
               static_cast<Daemon *>(data)->begin_invocation(id, key, window);
             }, this) {}
@@ -238,9 +250,12 @@ class Daemon {
           const char *name = nullptr;
           if (sd_bus_message_read(message, "s", &name) <= 0 || name[0] != ':') return 0;
           auto &daemon = *static_cast<Daemon *>(data);
-          if (std::ranges::any_of(daemon.history_, [&](const auto &entry) {
-                return entry.sender == name && !entry.actions.empty();
-              })) daemon.publish_history();
+          const auto belongs_to_owner = [&](const auto &entry) {
+            return entry.sender == name && !entry.actions.empty();
+          };
+          if (std::ranges::any_of(daemon.history_, belongs_to_owner) ||
+              std::ranges::any_of(daemon.notifications_, belongs_to_owner))
+            daemon.publish_history();
           return 0;
         }, this);
     if (status < 0) return status;
@@ -338,10 +353,13 @@ class Daemon {
       const auto missed = find_history(id);
       if (missed == history_.end() || !store_.available() || !remove_persisted(*missed))
         return false;
+      if (!missed->sender.empty()) closed(id, reason);
       history_.erase(missed);
       publish_history();
+      return true;
     }
     closed(id, reason);
+    publish_history();
     return true;
   }
 
@@ -370,9 +388,20 @@ class Daemon {
     schedule_expiry();
   }
 
-  void interact(uint32_t id) {
+  void pause_timeout(uint32_t id, bool paused) {
     const auto entry = find(id);
-    if (entry != notifications_.end()) entry->interacted = true;
+    if (entry == notifications_.end()) return;
+    const auto now = Notification::Clock::now();
+    if (paused && entry->deadline) {
+      entry->remaining = std::max(Notification::Clock::duration::zero(), *entry->deadline - now);
+      entry->deadline.reset();
+    } else if (!paused && entry->remaining) {
+      entry->deadline = now + *entry->remaining;
+      entry->remaining.reset();
+    } else {
+      return;
+    }
+    schedule_expiry();
   }
 
   void cancel_invocation(uint32_t id) {
@@ -398,6 +427,7 @@ class Daemon {
         std::ranges::find(invocations_, id, &Invocation::id) != invocations_.end())
       return;
     entry->deadline.reset();
+    entry->remaining.reset();
     schedule_expiry();
     try {
       auto &pending = invocations_.emplace_back(Invocation{this, id, key});
@@ -435,27 +465,29 @@ class Daemon {
 
   bool invoke(uint32_t id, const char *key, const char *token, bool from_history = false) {
     const auto active = find(id);
-    const auto missed = from_history ? find_history(id) : history_.end();
-    const auto entry = from_history ? missed : active;
-    if (entry == (from_history ? history_.end() : notifications_.end()) ||
+    const bool retained = from_history && active == notifications_.end();
+    const auto entry = retained ? find_history(id) : active;
+    if (entry == (retained ? history_.end() : notifications_.end()) ||
         entry->sender.empty() ||
-        std::ranges::find(entry->actions, key, &Action::key) == entry->actions.end())
+        std::ranges::find(entry->actions, key, &Action::key) == entry->actions.end() ||
+        (from_history && entry->transient))
       return false;
     const bool stays_open = entry->resident && !entry->transient;
     if (!stays_open && !remove_persisted(*entry)) return false;
     if (token != nullptr && *token != '\0') action_signal(*entry, "ActivationToken", token);
     action_signal(*entry, "ActionInvoked", key);
     if (stays_open) {
-      entry->interacted = true;
       entry->deadline.reset();
+      entry->remaining.reset();
       schedule_expiry();
-    } else if (from_history) {
-      history_.erase(missed);
+    } else if (retained) {
+      history_.erase(entry);
       closed(id, 2);
       publish_history();
     } else {
       erase_active(entry);
       closed(id, 2);
+      publish_history();
     }
     return true;
   }
@@ -464,7 +496,8 @@ class Daemon {
     (void)sd_bus_emit_properties_changed(bus_, NOTIFICATIONS_PATH,
         NOTIFICATION_HISTORY_INTERFACE, NOTIFICATION_HISTORY_PROPERTY,
         NOTIFICATION_HISTORY_PROPERTY_V2, NOTIFICATION_HISTORY_PROPERTY_V3,
-        NOTIFICATION_HISTORY_PROPERTY_V4, NOTIFICATION_HISTORY_PROPERTY_V5, nullptr);
+        NOTIFICATION_HISTORY_PROPERTY_V4, NOTIFICATION_HISTORY_PROPERTY_V5,
+        NOTIFICATION_HISTORY_PROPERTY_V6, nullptr);
   }
 
   static int dismiss_history_entry(sd_bus_message *message, void *data, sd_bus_error *error) {
@@ -472,6 +505,11 @@ class Daemon {
     uint32_t id = 0;
     const int status = sd_bus_message_read(message, "u", &id);
     if (status < 0) return status;
+    const auto active = daemon.find(id);
+    if (active != daemon.notifications_.end() && !active->transient) {
+      if (!daemon.close(id, 2)) return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
+      return sd_bus_reply_method_return(message, "");
+    }
     const auto entry = daemon.find_history(id);
     if (entry == daemon.history_.end()) return sd_bus_reply_method_return(message, "");
     if (daemon.store_.available()) {
@@ -483,25 +521,70 @@ class Daemon {
     return sd_bus_reply_method_return(message, "");
   }
 
+  static int mark_read(sd_bus_message *message, void *data, sd_bus_error *error) {
+    auto &daemon = *static_cast<Daemon *>(data);
+    if (daemon.store_.available() && !daemon.store_.mark_read())
+      return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
+    bool changed = false;
+    for (auto *list : {&daemon.notifications_, &daemon.history_})
+      for (auto &entry : *list)
+        if (!entry.transient) changed |= std::exchange(entry.unread, false);
+    if (changed) daemon.publish_history();
+    return sd_bus_reply_method_return(message, "");
+  }
+
+  static int clear_history(sd_bus_message *message, void *data, sd_bus_error *error) {
+    auto &daemon = *static_cast<Daemon *>(data);
+    // The current urgency is authoritative, including any replacement that
+    // arrived after the panel last fetched a snapshot.
+    bool success = true;
+    bool changed = false;
+    for (auto *list : {&daemon.notifications_, &daemon.history_}) {
+      for (auto entry = list->begin(); entry != list->end();) {
+        const auto current = entry++;
+        if (current->transient || current->urgency == PLAINROOT_NOTIFICATION_CRITICAL) continue;
+        if (!daemon.remove_persisted(*current)) {
+          success = false;
+          continue;
+        }
+        if (list == &daemon.notifications_) {
+          daemon.closed(current->id, 2);
+          daemon.erase_active(current);
+        } else {
+          if (!current->sender.empty()) daemon.closed(current->id, 2);
+          list->erase(current);
+        }
+        changed = true;
+      }
+    }
+    if (changed) daemon.publish_history();
+    return success ? sd_bus_reply_method_return(message, "")
+                   : sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
+  }
+
   static int get_history(sd_bus *, const char *, const char *, const char *property,
                          sd_bus_message *reply, void *data, sd_bus_error *) {
     const auto &daemon = *static_cast<Daemon *>(data);
-    const bool include_actions = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V5) == 0;
+    const bool include_live = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V6) == 0;
+    const bool include_actions = include_live ||
+        std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V5) == 0;
     const bool include_sender = include_actions ||
         std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V4) == 0;
     const bool include_icon = include_sender ||
         std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V3) == 0;
     const bool include_urgency = std::strcmp(property, NOTIFICATION_HISTORY_PROPERTY_V2) == 0;
-    const auto *signature = include_actions ? NOTIFICATION_HISTORY_ITEM_V5
+    const auto *signature = include_live ? NOTIFICATION_HISTORY_ITEM_V6
+        : include_actions ? NOTIFICATION_HISTORY_ITEM_V5
         : include_sender ? NOTIFICATION_HISTORY_ITEM_V4
         : include_icon ? NOTIFICATION_HISTORY_ITEM_V3
         : include_urgency ? NOTIFICATION_HISTORY_ITEM_V2 : NOTIFICATION_HISTORY_ITEM;
     int status = sd_bus_message_open_container(reply, 'a', signature);
     if (status < 0) return status;
-    for (const auto &entry : daemon.history_) {
+    const auto append = [&](const Notification &entry) -> int {
       if (include_icon) {
         const auto &icon = entry.icon;
-        if ((status = sd_bus_message_open_container(reply, 'r', include_actions
+        if ((status = sd_bus_message_open_container(reply, 'r', include_live
+                ? NOTIFICATION_HISTORY_FIELDS_V6 : include_actions
                 ? NOTIFICATION_HISTORY_FIELDS_V5 : include_sender
                 ? NOTIFICATION_HISTORY_FIELDS_V4 : NOTIFICATION_HISTORY_FIELDS_V3)) < 0 ||
             (status = sd_bus_message_append(reply, "ussyuu", entry.id, entry.summary.c_str(),
@@ -515,6 +598,9 @@ class Daemon {
           return status;
         if (include_actions && (status = daemon.append_history_actions(reply, entry)) < 0)
           return status;
+        if (include_live && (status = sd_bus_message_append(reply, "tyb", entry.timestamp,
+                static_cast<int>(entry.style()), int(entry.unread))) < 0)
+          return status;
         status = sd_bus_message_close_container(reply);
       } else if (include_urgency) {
         status = sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(),
@@ -523,7 +609,23 @@ class Daemon {
         status = sd_bus_message_append(reply, signature, entry.id, entry.summary.c_str(),
                                        entry.body.c_str());
       }
-      if (status < 0) return status;
+      return status;
+    };
+    if (include_live) {
+      std::array<const Notification *, maximum_active + PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1> entries{};
+      size_t count = 0;
+      for (const auto *list : {&daemon.notifications_, &daemon.history_})
+        for (const auto &entry : *list)
+          if (!entry.transient) entries[count++] = &entry;
+      std::sort(entries.begin(), entries.begin() + count, [](const auto *left, const auto *right) {
+        return std::tie(left->timestamp, left->id) > std::tie(right->timestamp, right->id);
+      });
+      count = std::min<size_t>(count, PLAINROOT_NOTIFICATION_HISTORY_LIMIT_V1);
+      for (size_t i = 0; i < count; ++i)
+        if ((status = append(*entries[i])) < 0) return status;
+    } else {
+      for (const auto &entry : daemon.history_)
+        if ((status = append(entry)) < 0) return status;
     }
     return sd_bus_message_close_container(reply);
   }
@@ -533,7 +635,7 @@ class Daemon {
     int status = sd_bus_message_append(reply, "b", icon_hint);
     if (status < 0 || (status = sd_bus_message_open_container(reply, 'a', "(ss)")) < 0)
       return status;
-    if (store_.available() && !entry.actions.empty() && !entry.sender.empty()) {
+    if (!entry.actions.empty() && !entry.sender.empty()) {
       sd_bus_creds *owner = nullptr;
       const int current = sd_bus_get_name_creds(bus_, entry.sender.c_str(),
                                                SD_BUS_CREDS_PID, &owner);
@@ -556,7 +658,7 @@ class Daemon {
     if (status < 0) return status;
     if (id == 0 || *key == '\0' || std::strlen(key) > 256 || std::strlen(token) > 4096)
       return sd_bus_error_set_const(error, SD_BUS_ERROR_INVALID_ARGS, nullptr);
-    if (!daemon.store_.available() || !daemon.invoke(id, key, token, true))
+    if (!daemon.invoke(id, key, token, true))
       return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
     return sd_bus_reply_method_return(message, "");
   }
@@ -569,19 +671,26 @@ class Daemon {
       const auto current = entry++;
       if (!current->deadline || *current->deadline > now) continue;
       const auto id = current->id;
-      const bool complete = current->interacted || current->transient;
-      if (complete) {
-        if (!remove_persisted(*current)) {
-          current->deadline = now + std::chrono::seconds(2);
-          continue;
-        }
+      const bool closes = current->transient || current->timeout_ms >= 0 || !store_.available();
+      if (current->transient) {
         notifications_.erase(current);
       } else {
+        if (closes) {
+          // Keep a display snapshot after an actual protocol expiration.
+          const auto sender = std::exchange(current->sender, {});
+          const auto actions = std::exchange(current->actions, {});
+          if (store_.available() && !store_.write(next_id_, *current)) {
+            current->sender = sender;
+            current->actions = actions;
+            current->deadline = now + std::chrono::seconds(2);
+            continue;
+          }
+        }
         current->deadline.reset();
         history_.splice(history_position, notifications_, current);
         history_changed = true;
       }
-      if (complete || !store_.available()) closed(id, 1);
+      if (closes) closed(id, 1);
       sound_.cancel(id);
     }
     if (history_changed) {
@@ -632,7 +741,7 @@ class Daemon {
       const auto active = daemon.find(replaces);
       const auto missed = active == daemon.notifications_.end() && daemon.store_.available()
           ? daemon.find_history(replaces) : daemon.history_.end();
-      const bool from_history = missed != daemon.history_.end();
+      const bool from_history = missed != daemon.history_.end() && !missed->sender.empty();
       const bool is_new = active == daemon.notifications_.end() && !from_history;
       if (is_new && replaces != 0)
         return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
@@ -653,10 +762,12 @@ class Daemon {
                           .application = application, .desktop_entry = hints.desktop_entry,
                           .category = hints.category,
                           .sound = {hints.sound_file, hints.sound_name, hints.suppress_sound},
-                          .urgency = hints.urgency, .timeout_ms = timeout,
+                          .urgency = hints.urgency,
+                          .timestamp = static_cast<uint64_t>(g_get_real_time() / G_USEC_PER_SEC),
+                          .timeout_ms = timeout,
                           .transient = hints.transient, .action_icons = hints.action_icons,
                           .resident = hints.resident, .placement = std::nullopt,
-                          .deadline = std::nullopt};
+                          .deadline = std::nullopt, .remaining = std::nullopt};
       if (hints.x && hints.y) notice.placement = Placement{*hints.x, *hints.y};
       if (daemon.application_ == nullptr) notice.start_timeout();
       const auto sequence = is_new ? id : daemon.next_id_;
@@ -675,13 +786,12 @@ class Daemon {
         if (from_history) {
           *missed = std::move(notice);
           daemon.notifications_.splice(daemon.notifications_.begin(), daemon.history_, missed);
-          daemon.publish_history();
         } else {
-          notice.interacted = active->interacted;
           *active = std::move(notice);
         }
       }
       daemon.refresh_later();
+      daemon.publish_history();
       return sd_bus_reply_method_return(message, "u", id);
     } catch (const std::bad_alloc &) {
       return -ENOMEM;
@@ -692,7 +802,9 @@ class Daemon {
     uint32_t id = 0;
     const auto status = sd_bus_message_read(message, "u", &id);
     if (status < 0) return status;
-    if (!static_cast<Daemon *>(data)->close(id, 3))
+    auto &daemon = *static_cast<Daemon *>(data);
+    const auto retained = daemon.find_history(id);
+    if ((retained != daemon.history_.end() && retained->sender.empty()) || !daemon.close(id, 3))
       return sd_bus_error_set_const(error, SD_BUS_ERROR_FAILED, nullptr);
     return sd_bus_reply_method_return(message, "");
   }
@@ -767,10 +879,14 @@ const sd_bus_vtable Daemon::history_vtable_[]{
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V5, NOTIFICATION_HISTORY_SIGNATURE_V5,
         get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
+    SD_BUS_PROPERTY(NOTIFICATION_HISTORY_PROPERTY_V6, NOTIFICATION_HISTORY_SIGNATURE_V6,
+        get_history, 0, SD_BUS_VTABLE_PROPERTY_EMITS_INVALIDATION),
     SD_BUS_METHOD(NOTIFICATION_HISTORY_DISMISS, "u", "", dismiss_history_entry,
         SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_METHOD(NOTIFICATION_HISTORY_INVOKE, "uss", "", invoke_history_entry,
         SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD(NOTIFICATION_HISTORY_READ, "", "", mark_read, SD_BUS_VTABLE_UNPRIVILEGED),
+    SD_BUS_METHOD(NOTIFICATION_HISTORY_CLEAR, "", "", clear_history, SD_BUS_VTABLE_UNPRIVILEGED),
     SD_BUS_VTABLE_END,
 };
 

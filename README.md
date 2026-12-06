@@ -22,33 +22,37 @@ session bus without triggering activation. `--status` returns 0 when
 Plainroot Notifications is running and 3 when it is stopped. `--stop`
 waits for the instance to disconnect from D-Bus and succeeds if it is already stopped.
 
-The daemon uses the required summary as the heading of a themed popup at
-the upper trailing edge of the first output. An optional body appears below
-the heading. The popup grows with the body up to a scrollable height
-limit. Critical notifications use the active theme's error colors and
-low-urgency notifications use its info colors. Popups form one column with
-the newest at the top. The stack budgets for the desktop panel and a bottom
-margin. Older entries that exceed the available height are hidden and
-return if space opens before they expire. Replacing an active
-notification preserves its ID and place in the order. An unknown replacement
-ID returns a D-Bus error. Each close icon
-dismisses its own notification. A negative-one timeout uses the
-urgency-specific default, zero keeps it open, and critical notifications stay
-open for explicit dismissal. The active queue is limited to 64 entries.
-Once an older entry becomes visible again, any timeout already started still
-applies.
+Popups show the summary, optional application and body, and the local
+receipt time. They follow the active theme. Standard system events such as
+a connected network, an added device, and a completed transfer use the
+informational palette. Critical notifications use the error palette and
+stay visible until dismissed, invoked, or closed by the sender. Transport
+urgency and semantic styling remain separate.
 
-The panel's Notifications tab shows missed notifications newest first.
-When an unacknowledged popup times out, its notification moves to history
-and keeps its ID. The sender can replace it or recall it with
-`CloseNotification`. Dismissing it from the panel closes the ID. Unacknowledged
-notifications survive daemon restarts, and the daemon retains up to 64 across
-popups and history. Transient notifications bypass persistent storage and
-close on expiry. The database is stored under
-`$XDG_STATE_HOME/plainroot/notifications/`, with `~/.local/state` as the fallback.
+The stack opens at the upper logical end and leaves room for the panel and
+lower edge. Narrow outputs use banners with two visible entries. Tablet
+and desktop outputs show up to three, and large outputs up to four,
+subject to the available height. Eligible overflow remains accessible
+from Control Center. Replacing a live notification preserves its ID and
+place in the stack. Unknown replacement IDs return a D-Bus error.
 
-Popups and missed notifications show the supplied icon when it can be
-resolved. Use a local file URI, an absolute file path, or a PNG or SVG icon
+Default presentation time is three seconds for low urgency, five for
+normal urgency, and six for informational entries. Pointer interaction
+pauses the countdown. A zero timeout keeps the popup open. A positive
+timeout expires the live notification and emits the protocol closure once.
+The retained snapshot has no executable actions. With the server default
+and persistence available, the popup can hide while the notification
+remains live and its sender can still replace or recall it.
+
+Control Center combines live non-transient notifications with retained
+snapshots. Marking entries read leaves them in the list. Bulk clearing
+keeps critical notifications. Transient notifications bypass retained
+history. The database is stored under `$XDG_STATE_HOME/plainroot/notifications/`,
+with `~/.local/state` as the fallback.
+
+Popups show the supplied icon when it can be resolved and otherwise use a
+theme-tinted symbolic icon from Plainroot Art. The notification list also
+shows supplied application artwork. Use a local file URI, an absolute file path, or a PNG or SVG icon
 name from Adwaita, hicolor, or the XDG icon directories. The daemon also
 accepts static images through the freedesktop `image-data` and `image-path`
 hints.
@@ -61,7 +65,7 @@ the popup after invocation unless the notification is resident. On a
 compositor that provides activation tokens, `ActivationToken` arrives
 before `ActionInvoked`. For example,
 `notify-send --action='open=Open' 'Backup complete'` waits for the choice.
-Panel history keeps these actions available while the sender is connected.
+Control Center offers these actions only for live entries with a connected sender.
 
 The body supports bold, italic, underline, links, and local inline images using the XML-based
 [notification markup subset](https://specifications.freedesktop.org/notification/latest/markup.html).

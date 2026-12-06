@@ -9,6 +9,13 @@
 extern "C" {
 #endif
 
+/* Upload an approved symbolic notification glyph as a white alpha mask.
+ * The caller may tint it with semantic colors and owns the returned image
+ * in the supplied window. Returns zero if the upload fails. */
+PLAINROOT_NOTIFICATIONS_API plainroot_render_image_id
+plainroot_notification_icon_create_symbolic_v1(
+    plainroot_toolkit_window *window, plainroot_notification_style_v1 style);
+
 typedef struct plainroot_notification_body plainroot_notification_body;
 
 enum { PLAINROOT_NOTIFICATION_BODY_IMAGE_LIMIT_V1 = 4 };

@@ -1,6 +1,6 @@
 project(
   'plainroot-notifications', 'c', 'cpp',
-  version: '0.8.0',
+  version: '0.9.0',
   license: 'GPL-3.0-or-later',
   license_files: ['LICENSE'],
   meson_version: '>= 1.3.0',
@@ -19,6 +19,7 @@ i18n_dep = dependency('plainroot-i18n')
 image_dep = dependency('plainroot-image')
 core_dep = dependency('plainroot-core', version: '>= 0.6.0')
 xml_dep = dependency('libxml-2.0', version: '>= 2.13.0')
+bidi_dep = dependency('fribidi')
 headers = include_directories('include')
 
 client = shared_library(
@@ -37,9 +38,15 @@ import('pkgconfig').generate(client,
   requires_private: [systemd_dep, glib_dep, xml_dep],
 )
 
+notification_icons = import('gnome').compile_resources(
+  'plainroot-notification-icons', 'artwork/notification-icons.gresource.xml',
+  source_dir: 'artwork', c_name: 'plainroot_notification_icons')
+install_data('artwork/CREDITS.md',
+  install_dir: get_option('datadir') / 'doc' / 'plainroot-notifications' / 'artwork')
+
 notification_ui = shared_library(
-  'plainroot-notifications-ui', 'src/body_view.cpp',
-  dependencies: [gio_dep, toolkit_dep, ui_dep, image_dep, core_dep],
+  'plainroot-notifications-ui', 'src/body_view.cpp', 'src/symbolic_icon.cpp', notification_icons,
+  dependencies: [gio_dep, toolkit_dep, ui_dep, image_dep, core_dep, bidi_dep],
   link_with: client,
   include_directories: headers,
   gnu_symbol_visibility: 'hidden',
@@ -52,7 +59,7 @@ import('pkgconfig').generate(notification_ui,
   name: 'plainroot-notifications-ui',
   description: 'PlainrootDE notification body rendering for toolkit consumers',
   requires: [toolkit_dep, ui_dep],
-  requires_private: [gio_dep, image_dep, core_dep],
+  requires_private: [gio_dep, image_dep, core_dep, bidi_dep],
 )
 
 daemon = executable(

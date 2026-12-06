@@ -22,6 +22,7 @@ class NotificationStore {
   void close();
   bool write(uint32_t sequence, const Notification &notice);
   bool remove(uint32_t id);
+  bool mark_read();
   bool available() const { return db_ != nullptr; }
 
  private:

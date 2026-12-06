@@ -4,6 +4,7 @@
 
 #include <plainroot/toolkit/toolkit.h>
 #include <plainroot/notifications/ui.h>
+#include <plainroot/notifications/client.h>
 
 #include <array>
 #include <chrono>
@@ -55,26 +56,30 @@ struct Notification {
   std::string category;
   SoundHint sound;
   uint8_t urgency = 1;
+  uint64_t timestamp = 0;
   int32_t timeout_ms = -1;
+  bool unread = true;
   bool shown = false;
-  bool interacted = false;
   bool transient = false;
   bool action_icons = false;
   bool resident = false;
   std::optional<Placement> placement;
   std::optional<Clock::time_point> deadline;
+  std::optional<Clock::duration> remaining;
 
   void start_timeout();
+  plainroot_notification_style_v1 style() const;
 };
 
 class Popup {
  public:
   using Callback = void (*)(void *, uint32_t);
+  using PauseCallback = void (*)(void *, uint32_t, bool);
   using ActionCallback = void (*)(void *, uint32_t, const char *, plainroot_toolkit_window *);
 
   Popup(plainroot_toolkit_application *application, const plainroot_toolkit_font_set *fonts,
         uint32_t id, Callback dismiss,
-        Callback shown, Callback interact, ActionCallback action, void *data);
+        Callback shown, PauseCallback pause, ActionCallback action, void *data);
   ~Popup();
   Popup(const Popup &) = delete;
   Popup &operator=(const Popup &) = delete;
@@ -121,7 +126,7 @@ class Popup {
   const plainroot_toolkit_font_set *fonts_;
   Callback dismiss_;
   Callback shown_;
-  Callback interact_;
+  PauseCallback pause_;
   ActionCallback action_;
   void *data_;
   plainroot_toolkit_window *window_ = nullptr;
@@ -129,8 +134,10 @@ class Popup {
   plainroot_ui_widget *header_ = nullptr;
   plainroot_ui_widget *icon_slot_ = nullptr;
   plainroot_ui_widget *icon_widget_ = nullptr;
+  plainroot_ui_widget *symbolic_widget_ = nullptr;
   plainroot_ui_widget *summary_ = nullptr;
   plainroot_ui_widget *application_label_ = nullptr;
+  plainroot_ui_widget *timestamp_ = nullptr;
   plainroot_ui_widget *default_action_ = nullptr;
   plainroot_ui_widget *body_ = nullptr;
   plainroot_ui_widget *details_ = nullptr;
@@ -148,10 +155,13 @@ class Popup {
   std::array<plainroot_render_image_id, maximum_actions> action_textures_{};
   uint32_t body_color_ = PLAINROOT_UI_COLOR_ON_SURFACE_V3;
   plainroot_render_image_id texture_ = 0;
+  std::array<plainroot_render_image_id, 3> symbolic_{};
+  plainroot_notification_style_v1 style_ = PLAINROOT_NOTIFICATION_STYLE_NORMAL;
   bool icon_dirty_ = false;
   bool ready_ = false;
   bool keyboard_enabled_ = false;
   bool keyboard_armed_ = false;
+  bool pointer_present_ = false;
   bool default_action_enabled_ = false;
   bool content_changed_ = false;
   std::vector<ActionButton> action_buttons_;
@@ -160,7 +170,7 @@ class Popup {
 class PopupStack {
  public:
   PopupStack(plainroot_toolkit_application *application, Popup::Callback dismiss,
-             Popup::Callback shown, Popup::Callback interact, Popup::ActionCallback action,
+             Popup::Callback shown, Popup::PauseCallback pause, Popup::ActionCallback action,
              void *data);
   ~PopupStack();
   void refresh(const std::list<Notification> &notifications);
@@ -169,7 +179,7 @@ class PopupStack {
   plainroot_toolkit_application *application_;
   Popup::Callback dismiss_;
   Popup::Callback shown_;
-  Popup::Callback interact_;
+  Popup::PauseCallback pause_;
   Popup::ActionCallback action_;
   void *data_;
   std::unique_ptr<plainroot_toolkit_font_set, decltype(&plainroot_toolkit_font_set_destroy)>

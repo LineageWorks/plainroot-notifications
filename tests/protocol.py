@@ -140,6 +140,11 @@ def dismiss_history(id):
                     "--method", f"{HISTORY}.Dismiss", str(id)], check=True, capture_output=True)
 
 
+def center_command(member):
+    subprocess.run(["gdbus", "call", "--session", "--dest", BUS, "--object-path", PATH,
+                    "--method", f"{HISTORY}.{member}"], check=True, capture_output=True)
+
+
 def returned_id(reply):
     match = re.fullmatch(r"\(uint32 ([1-9][0-9]*),\)", reply.strip())
     assert match, reply
@@ -230,6 +235,24 @@ def main():
                         assert call("Notify", "--", "Fixture", str(unknown_id), "", "Stale", "",
                                     "[]", "{}", "0", check=False).returncode != 0
 
+                    live = returned_id(call("Notify", "--", "Fixture", "0", "",
+                        "Visible in center", "", "[]", "{'category': <'transfer.complete'>}", "0").stdout)
+                    danger = returned_id(call("Notify", "--", "Fixture", "0", "",
+                        "Critical in center", "", "[]", "{'urgency': <byte 2>}", "25").stdout)
+                    snapshot = wait_for_history(live, "Entries6")
+                    assert "Visible in center" in snapshot and "Critical in center" in snapshot, snapshot
+                    assert re.search(r"uint64 [1-9][0-9]+", snapshot), snapshot
+                    center_command("MarkRead")
+                    snapshot = history("Entries6")
+                    assert "true)" not in snapshot and "Critical in center" in snapshot, snapshot
+                    center_command("ClearNoncritical")
+                    snapshot = history("Entries6")
+                    assert "Visible in center" not in snapshot and "Critical in center" in snapshot, snapshot
+                    dismiss_history(danger)
+                    # Subsequent checks still exercise a live nonexpiring ID.
+                    direct = returned_id(call("Notify", "--", "Fixture", "0", "", "Summary", "Body",
+                        "[]", "{}", "0").stdout)
+
                     expired = int(subprocess.check_output(
                         [notifier, "--print-id", "--expire-time", "50", "Expires", "Retained body"],
                         text=True))
@@ -245,8 +268,9 @@ def main():
                     snapshot = history("Entries2")
                     assert re.search(r"'Expires next', '', (byte )?0x00\)", snapshot), snapshot
                     assert re.search(r"'Expires', 'Retained body', (byte )?0x01\)", snapshot), snapshot
+                    wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 1)")
+                    assert call("CloseNotification", str(next_expired), check=False).returncode != 0
                     dismiss_history(next_expired)
-                    wait_for_output(monitor, f"NotificationClosed (uint32 {next_expired}, uint32 2)")
                     dismiss_history(next_expired)
                     dismiss_history(direct)
                     assert history().strip() == f"(<[(uint32 {expired}, 'Expires', 'Retained body')]>,)"
@@ -296,8 +320,8 @@ def main():
                                  "--expire-time", "50", "Replaced after restart"], text=True))
                             assert replacement == restored
                             assert "Replaced after restart" in wait_for_history(restored)
-                            call("CloseNotification", str(restored))
-                            wait_for_output(monitor, f"NotificationClosed (uint32 {restored}, uint32 3)")
+                            wait_for_output(monitor, f"NotificationClosed (uint32 {restored}, uint32 1)")
+                            dismiss_history(restored)
                             assert "Replaced after restart" not in history()
                             later = int(subprocess.check_output(
                                 [notifier, "--print-id", "Later notification"], text=True))

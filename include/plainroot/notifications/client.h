@@ -202,6 +202,37 @@ typedef void (*plainroot_notification_history_changed_v5_fn)(
 PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
 plainroot_notification_history_watch_create_v5(
     plainroot_notification_history_changed_v5_fn changed, void *user_data);
+
+typedef enum {
+  PLAINROOT_NOTIFICATION_STYLE_NORMAL = 0,
+  PLAINROOT_NOTIFICATION_STYLE_INFO,
+  PLAINROOT_NOTIFICATION_STYLE_DANGER,
+} plainroot_notification_style_v1;
+
+typedef struct {
+  plainroot_notification_history_entry_v5 base;
+  /* Unix time in seconds, or zero if unavailable. */
+  uint64_t timestamp;
+  plainroot_notification_style_v1 style;
+  uint32_t unread;
+} plainroot_notification_history_entry_v6;
+
+typedef void (*plainroot_notification_history_changed_v6_fn)(
+    void *user_data, const plainroot_notification_history_entry_v6 *entries, size_t count);
+
+/* Includes live non-transient notifications and retained history, newest first.
+ * Older daemons provide history with a zero timestamp and inferred style. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notification_history_watch *
+plainroot_notification_history_watch_create_v6(
+    plainroot_notification_history_changed_v6_fn changed, void *user_data);
+/* Mark retained and live entries read without closing them. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_history_mark_read_v1(plainroot_notification_history_watch *watch);
+/* Dismiss the service's current noncritical entries. Critical entries are
+ * checked by the service at the time it handles the request. */
+PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
+plainroot_notification_history_clear_v1(plainroot_notification_history_watch *watch);
+
 /* Queue an action from the latest snapshot. A compositor token is optional. */
 PLAINROOT_NOTIFICATIONS_API plainroot_notifications_result_v1
 plainroot_notification_history_invoke_v1(

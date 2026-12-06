@@ -4,6 +4,7 @@
 #include <plainroot/core/stream.h>
 #include <plainroot/image/image.h>
 
+#include <fribidi.h>
 #include <gio/gio.h>
 
 #include <algorithm>
@@ -158,7 +159,17 @@ extern "C" plainroot_ui_result_v1 plainroot_notification_body_append_v1(
     std::vector<plainroot_ui_rich_text_span_v2> spans;
     spans.reserve(body->parts.size());
     size_t image_index = 0;
+    uint32_t direction = PLAINROOT_UI_TEXT_DIRECTION_INHERIT;
     for (const auto& part : body->parts) {
+      if (direction == PLAINROOT_UI_TEXT_DIRECTION_INHERIT) {
+        for (const auto *character = part.text.c_str(); *character; character = g_utf8_next_char(character)) {
+          const auto type = fribidi_get_bidi_type(g_utf8_get_char(character));
+          if (type == FRIBIDI_TYPE_LTR || type == FRIBIDI_TYPE_RTL || type == FRIBIDI_TYPE_AL) {
+            direction = type == FRIBIDI_TYPE_LTR ? PLAINROOT_UI_TEXT_LTR : PLAINROOT_UI_TEXT_RTL;
+            break;
+          }
+        }
+      }
       const bool link = !part.uri.empty() && options->link_activated != nullptr;
       plainroot_ui_rich_text_span_v2 span{sizeof(span),
           {sizeof(span.base), part.text.data(), static_cast<uint32_t>(part.text.size()),
@@ -182,7 +193,9 @@ extern "C" plainroot_ui_result_v1 plainroot_notification_body_append_v1(
       }
       spans.push_back(span);
     }
-    return plainroot_ui_rich_text_append_spans_v2(widget, spans.data(), spans.size());
+    const auto result = plainroot_ui_widget_set_text_direction_v1(widget, direction);
+    return result == PLAINROOT_UI_RESULT_OK
+        ? plainroot_ui_rich_text_append_spans_v2(widget, spans.data(), spans.size()) : result;
   } catch (const std::bad_alloc&) {
     return PLAINROOT_UI_RESULT_OUT_OF_MEMORY;
   } catch (...) {
