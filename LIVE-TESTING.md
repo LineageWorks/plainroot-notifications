@@ -111,9 +111,12 @@ cases, the dismiss button should stay reachable.
 
 Run the panel history fixture in the same private debug session setup. It
 starts the panel before the notification daemon and verifies live insertion,
-newest-first order, and exclusion of clicked or dismissed popups. It checks
-retained icons, body formatting, low-urgency row colors, pointer and keyboard dismissal,
-badge updates, and activation token and action delivery from a retained history row.
+newest-first order, and exclusion of explicitly dismissed popups. It verifies
+that hover pauses the timer and leaving the popup resumes it and retains the
+expired snapshot. It also checks icons, body formatting, category-driven Info
+colors, pointer and keyboard dismissal, and action delivery from a retained
+row. The fixture uses Python GObject bindings to check unread counts, row
+focus, and the empty state over the private AT-SPI bus.
 
 ```sh
 PLAINROOT_REBUILD=0 PLAINROOT_DEBUG_SKIP_WALLPAPERD=1 \

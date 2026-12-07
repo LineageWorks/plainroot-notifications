@@ -287,14 +287,21 @@ def main():
                         missing_summary = subprocess.run(
                             [ctl[0], "notify", "send", ""], capture_output=True)
                         assert missing_summary.returncode == 2, missing_summary
-                        result = subprocess.check_output(
+                        stale_replace = subprocess.run(
                             [ctl[0], "--json", "notify", "send", "--replace-id", str(direct),
-                             "--expire-time", "0", "From ctl"], text=True)
-                        assert json.loads(result) == {"id": direct}
+                             "--expire-time", "0", "Cleared earlier"], capture_output=True)
+                        assert stale_replace.returncode != 0, stale_replace
+                        live_ctl_id = json.loads(subprocess.check_output(
+                            [ctl[0], "--json", "notify", "send", "--expire-time", "0",
+                             "From ctl"], text=True))["id"]
                         result = subprocess.check_output(
-                            [ctl[0], "--json", "notify", "close", str(direct)], text=True)
-                        assert json.loads(result) == {"id": direct, "closed": True}
-                        wait_for_output(monitor, f"NotificationClosed (uint32 {direct}, uint32 3)")
+                            [ctl[0], "--json", "notify", "send", "--replace-id", str(live_ctl_id),
+                             "--expire-time", "0", "Updated from ctl"], text=True)
+                        assert json.loads(result) == {"id": live_ctl_id}
+                        result = subprocess.check_output(
+                            [ctl[0], "--json", "notify", "close", str(live_ctl_id)], text=True)
+                        assert json.loads(result) == {"id": live_ctl_id, "closed": True}
+                        wait_for_output(monitor, f"NotificationClosed (uint32 {live_ctl_id}, uint32 3)")
                         result = subprocess.check_output(
                             [ctl[0], "--json", "notify", "send", "--desktop-entry",
                              "org.plainroot.Fixture", "--expire-time", "50", "From ctl"], text=True)

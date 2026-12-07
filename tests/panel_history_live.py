@@ -1,16 +1,78 @@
 """Exercise missed notifications in the panel on a private Wayland session."""
 
+import gettext
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
+
+from gi.repository import Gio, GLib
 
 from protocol import BUS, ICON_COLOR, call, dismiss_history, history, owns_name, wait_for_output, write_icon
 from wayland_live import (
-    LINK_URI, action_signals, count_pixels, hypr, image_link_point, link_fixture, pixel_center, wait_for,
+    BODY_IMAGE_COLOR, LINK_URI, action_signals, count_pixels, hypr, image_link_point, link_fixture,
+    pixel_center, wait_for,
 )
 
 HISTORY_ACTION_COLOR = bytes((25, 154, 220))
+
+
+class PanelAccessibility:
+    registry = ("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root")
+    accessible = "org.a11y.atspi.Accessible"
+    properties = "org.freedesktop.DBus.Properties"
+
+    def __init__(self):
+        session = Gio.bus_get_sync(Gio.BusType.SESSION)
+        bus = ("org.a11y.Bus", "/org/a11y/bus")
+        session.call_sync(*bus, self.properties, "Set",
+                          GLib.Variant("(ssv)", ("org.a11y.Status", "IsEnabled",
+                                                 GLib.Variant("b", True))),
+                          None, Gio.DBusCallFlags.NONE, 3000, None)
+        address, = session.call_sync(*bus, "org.a11y.Bus", "GetAddress", None, None,
+                                     Gio.DBusCallFlags.NONE, 3000, None).unpack()
+        self.bus = Gio.DBusConnection.new_for_address_sync(address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+            Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+
+    def call(self, node, interface, method, parameters=None):
+        return self.bus.call_sync(*node, interface, method, parameters, None,
+                                  Gio.DBusCallFlags.NONE, 400, None).unpack()
+
+    def property(self, node, name):
+        return self.call(node, self.properties, "Get",
+                         GLib.Variant("(ss)", (self.accessible, name)))[0]
+
+    def children(self, node):
+        return self.call(node, self.accessible, "GetChildren")[0]
+
+    def walk(self, node):
+        yield node
+        for child in self.children(node):
+            yield from self.walk(child)
+
+    def find(self, pid, name, description=None):
+        dbus = ("org.freedesktop.DBus", "/org/freedesktop/DBus")
+        for application in self.children(self.registry):
+            try:
+                owner, = self.call(dbus, dbus[0], "GetConnectionUnixProcessID",
+                                   GLib.Variant("(s)", (application[0],)))
+                if owner == pid:
+                    return next((node for node in self.walk(application)
+                                 if self.property(node, "Name") == name and
+                                 (description is None or self.property(node, "Description") == description)), None)
+            except GLib.Error:
+                continue
+        return None
+
+    def bounds(self, node):
+        return self.call(node, "org.a11y.atspi.Component", "GetExtents",
+                         GLib.Variant("(u)", (1,)))[0]
+
+    def focused(self, node):
+        state, = self.call(node, self.accessible, "GetState")
+        return bool(state[0] & (1 << 12))
 
 
 def main():
@@ -20,12 +82,16 @@ def main():
     root = Path(__file__).resolve().parents[2]
     notifications = build / "plainroot-notifications"
     panel_build = build / "plainroot-panel"
+    keyboard = panel_build / "plainroot-panel-virtual-keyboard"
     locale = root / "scripts/run-localized.sh"
     consumers_build = Path(os.environ["PLAINROOT_CONSUMERS_BUILD_ROOT"])
     pointer = consumers_build / "plainroot-editor/plainroot-editor-virtual-pointer"
     monitor = hypr("monitors")[0]
     width, height = monitor["width"], monitor["height"]
     rtl = language in ("ar", "he")
+    translate = gettext.translation("plainroot-panel", panel_build / "po",
+                                    languages=[language], fallback=True).gettext
+    accessibility = PanelAccessibility()
     menu_width = min(440, width - 22)
     icon = Path(runtime) / "missed notification.svg"
     write_icon(icon)
@@ -41,7 +107,8 @@ def main():
         "XDG_DATA_DIRS", "/usr/local/share:/usr/share")
 
     def layer(namespace):
-        return next((entry for entry in hypr("layers")[monitor["name"]]["levels"]["2"]
+        levels = hypr("layers")[monitor["name"]]["levels"]
+        return next((entry for entries in levels.values() for entry in entries
                      if entry["namespace"] == namespace and entry["h"] > 0), None)
 
     def popup():
@@ -54,18 +121,43 @@ def main():
     def menu_view():
         return subprocess.check_output(["grim", "-g", menu_geometry(), "-"])
 
-    def badge_view():
-        left = 0 if rtl else width - 24
-        return subprocess.check_output(["grim", "-g", f"{left},0 24x20", "-"])
+    def badge_count():
+        button = accessibility.find(panel.pid, translate("Notifications"))
+        if button is None:
+            return None
+        description = accessibility.property(button, "Description")
+        digits = "".join(character for character in description if character.isdecimal())
+        return int(digits) if digits else 0
 
-    def row_color():
-        x = 85 if rtl else width - 85
-        sample = subprocess.check_output(["grim", "-s", "1", "-t", "ppm", "-g", f"{x},286 1x1", "-"])
+    def empty_center():
+        return accessibility.find(panel.pid, translate("No notifications")) is not None
+
+    def dismiss_button(summary):
+        return accessibility.find(panel.pid, translate("Dismiss notification"), summary)
+
+    def position_in_center(node, toward_end=False):
+        x, y, w, h = accessibility.bounds(node)
+        center = layer("org.plainroot.Panel.ControlCenter")
+        offset = (6 if rtl else w - 6) if toward_end else w // 2
+        return center["x"] + x + offset, center["y"] + y + h // 2
+
+    def row_color(summary):
+        button = dismiss_button(summary)
+        if button is None:
+            return None
+        x, y = position_in_center(accessibility.property(button, "Parent"), toward_end=True)
+        sample = subprocess.check_output(["grim", "-s", "1", "-t", "ppm", "-g", f"{x},{y} 1x1", "-"])
         assert sample.startswith(b"P6\n1 1\n255\n"), sample
         return tuple(sample[-3:])
 
     def click(x, y):
         subprocess.run([pointer, str(x), str(y), str(width), str(height)], check=True)
+
+    def move(x, y):
+        position = f"x={monitor['x'] + x},y={monitor['y'] + y}"
+        reply = subprocess.check_output(
+            ["hyprctl", "dispatch", f"hl.dsp.cursor.move({{{position}}})"], text=True)
+        assert reply.strip() == "ok", reply
 
     def send(timeout, summary, *body, urgency="normal", app_icon="", application=""):
         return int(subprocess.check_output([notifications / "plainroot-notify", "--print-id",
@@ -73,10 +165,14 @@ def main():
             "--app-name", application,
             summary, *body], text=True))
 
-    def expire(summary, *body, urgency="normal", app_icon=""):
-        send(800, summary, *body, urgency=urgency, app_icon=app_icon)
+    def wait_for_expiry(summary):
         wait_for(popup, f"{summary} did not appear")
         wait_for(lambda: not popup(), f"{summary} did not expire")
+
+    def expire(summary, *body, app_icon=""):
+        move(width // 2, height - 4)
+        send(800, summary, *body, app_icon=app_icon)
+        wait_for_expiry(summary)
 
     def toggle_menu():
         click(26 if rtl else width - 26, 18)
@@ -89,9 +185,9 @@ def main():
             assert not owns_name(), "watching history started a daemon"
             desktop = menu_view()
             toggle_menu()
-            empty = wait_for(lambda: (current := menu_view()) != desktop and current,
-                             "empty notification tab did not appear")
-            badge_empty = badge_view()
+            wait_for(empty_center, "the accessible empty notification tab did not appear")
+            empty = menu_view()
+            wait_for(lambda: badge_count() == 0, "the empty center did not have an accessible notification button")
 
             daemon_env = dict(os.environ, XDG_STATE_HOME=str(Path(runtime) / "notification-history-state"))
             with subprocess.Popen([locale, language, notifications / "po",
@@ -105,7 +201,7 @@ def main():
                     plain_view = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                           "plain history entry did not render")
                     dismiss_history(plain_id)
-                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                    wait_for(lambda: empty_center() and badge_count() == 0,
                              "plain history entry did not clear")
                     markup_id = send(800, "Missed notification", "<b><i><u>Markup history sample</u></i></b>",
                                      app_icon=icon.as_uri(), application="Fixture application")
@@ -114,7 +210,7 @@ def main():
                                            "styled history entry did not render")
                     assert plain_view != styled_view, "markup had no effect in the panel"
                     dismiss_history(markup_id)
-                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                    wait_for(lambda: empty_center() and badge_count() == 0,
                              "styled history entry did not clear")
                     rich_id = send(800, "Linked history", rich_body)
                     wait_for(lambda: "Linked history" in history(),
@@ -126,7 +222,8 @@ def main():
                     wait_for(lambda: link_log.read_text().splitlines() == [LINK_URI],
                              "the history link did not open on click")
                     dismiss_history(rich_id)
-                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                    wait_for(lambda: "Linked history" not in history() and
+                             count_pixels(menu_geometry(), BODY_IMAGE_COLOR) == 0,
                              "linked history entry did not clear")
                     with subprocess.Popen(
                         ["dbus-monitor", "--session", "--monitor", f"type='signal',interface='{BUS}'"],
@@ -148,7 +245,7 @@ def main():
                                     response, _ = sender.communicate(timeout=5)
                                     id_text, key = response.splitlines()
                                     assert key == "plainroot-history-open" and sender.returncode == 0
-                                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                                    wait_for(lambda: "plainroot-history-open" not in history("Entries5"),
                                              "invoking the retained action did not clear its history")
                                 finally:
                                     if sender.poll() is None:
@@ -162,20 +259,27 @@ def main():
                     assert "Missed notification" in history()
                     first = wait_for(lambda: (current := menu_view()) not in (empty, desktop) and current,
                                      "open notification tab did not receive the first entry")
-                    badge_one = wait_for(lambda: (current := badge_view()) != badge_empty and current,
-                                         "the first notification did not show the count badge")
-                    normal_row_color = row_color()
+                    wait_for(lambda: badge_count() == 1,
+                             "the first notification did not show the count badge")
+                    normal_row_color = wait_for(lambda: row_color("Missed notification"),
+                                                "the normal row did not expose its bounds")
                     wait_for(lambda: count_pixels(menu_geometry(), ICON_COLOR) > 100,
                              "the expired notification lost its icon in the open panel")
 
                     click(width // 2, height - 4)
                     wait_for(lambda: menu_view() == desktop, "the panel menu did not close")
 
-                    send(1800, "Interacted popup", "This entry should stay out of the panel.")
-                    notice = wait_for(popup, "popup for interaction missing")
-                    click(notice["x"] + notice["w"] // 2, notice["y"] + 54)
-                    wait_for(lambda: not popup(), "interacted popup did not expire")
-                    assert "Interacted popup" not in history()
+                    hovered = send(1800, "Hovered popup", "The timeout resumes after pointer leave.")
+                    notice = wait_for(popup, "popup for hover missing")
+                    move(notice["x"] + notice["w"] // 2 - monitor["x"],
+                         notice["y"] + notice["h"] // 2 - monitor["y"])
+                    time.sleep(2)
+                    assert popup() and "Hovered popup" not in history(), "hover did not pause timeout"
+                    move(width // 2, height - 4)
+                    wait_for(lambda: not popup() and "Hovered popup" in history(),
+                             "hovered popup did not expire into history after pointer leave")
+                    assert call("CloseNotification", str(hovered), check=False).returncode != 0
+                    dismiss_history(hovered)
 
                     dismissed = send(4000, "Dismissed popup")
                     notice = wait_for(popup, "popup for dismissal missing")
@@ -184,38 +288,54 @@ def main():
                     assert call("CloseNotification", str(dismissed), check=False).returncode != 0
                     assert "Dismissed popup" not in history()
 
-                    expire("Latest missed notification", urgency="low")
+                    move(width // 2, height - 4)
+                    call("Notify", "--", "Fixture", "0", "", "Latest missed notification", "",
+                         "[]", "{'category': <'transfer.complete'>}", "800")
+                    wait_for_expiry("Latest missed notification")
                     stored = history()
                     assert stored.index("Latest missed notification") < stored.index("Missed notification")
                     toggle_menu()
                     wait_for(lambda: menu_view() not in (desktop, empty, first),
                              "reopened tab did not show the latest missed notification")
-                    wait_for(lambda: badge_view() not in (badge_empty, badge_one),
+                    wait_for(lambda: badge_count() == 2,
                              "the count badge did not update after a second notification")
-                    wait_for(lambda: (current := row_color()) != normal_row_color and current[2] > current[0],
-                             "the low-urgency row did not take the theme's Info color")
+                    wait_for(lambda: (current := row_color("Latest missed notification")) and
+                             current != normal_row_color and current[2] > current[0],
+                             "the transfer-complete row did not take the theme's Info color")
                     wait_for(lambda: count_pixels(menu_geometry(), ICON_COLOR) > 100,
                              "reopening the panel did not restore the notification icon")
 
-                    click(52 if rtl else width - 52, 308)
+                    dismiss_latest = wait_for(lambda: dismiss_button("Latest missed notification"),
+                                              "the latest row did not expose its dismiss button")
+                    assert accessibility.call(dismiss_latest, "org.a11y.atspi.Component", "GrabFocus")[0]
+                    x, y = position_in_center(dismiss_latest)
+                    click(x - monitor["x"], y - monitor["y"])
                     wait_for(lambda: "Latest missed notification" not in history(),
                              "the row's close button did not remove it from daemon history")
                     assert "Missed notification" in history()
-                    wait_for(lambda: badge_view() == badge_one,
+                    wait_for(lambda: badge_count() == 1,
                              "dismissing one row did not decrease the badge count")
-                    subprocess.run([panel_build / "plainroot-panel-virtual-keyboard", "enter"], check=True)
+                    wait_for(lambda: (button := dismiss_button("Missed notification")) and
+                             accessibility.focused(button), "the next dismiss button did not regain focus")
+                    subprocess.run([keyboard, "enter"], check=True)
                     wait_for(lambda: "Missed notification" not in history(),
                              "keyboard focus did not move to the next close button after dismissal")
-                    wait_for(lambda: menu_view() == empty and badge_view() == badge_empty,
+                    wait_for(lambda: empty_center() and badge_count() == 0,
                              "dismissing the last row did not restore the empty tab and badge")
 
                     expire("Missed before daemon exit")
-                    wait_for(lambda: badge_view() == badge_one,
+                    wait_for(lambda: badge_count() == 1,
                              "the badge did not return after another expiry")
+                    mark_read = wait_for(lambda: accessibility.find(panel.pid, translate("Mark all read")),
+                                         "Mark all read did not appear")
+                    assert accessibility.call(mark_read, "org.a11y.atspi.Component", "GrabFocus")[0]
+                    subprocess.run([keyboard, "enter"], check=True)
+                    wait_for(lambda: badge_count() == 0 and dismiss_button("Missed before daemon exit"),
+                             "marking notifications read did not clear the badge and preserve the row")
                 finally:
                     daemon.terminate()
-            wait_for(lambda: menu_view() == empty, "panel did not clear history after daemon exit")
-            wait_for(lambda: badge_view() == badge_empty, "the badge stayed visible with empty history")
+            wait_for(empty_center, "panel did not clear history after daemon exit")
+            wait_for(lambda: badge_count() == 0, "the badge stayed visible with empty history")
             assert daemon.returncode == 0 and panel.poll() is None
         finally:
             panel.terminate()

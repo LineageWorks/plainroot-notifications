@@ -76,12 +76,20 @@ def main():
         assert f'Exec="{install_path}" --run' in descriptor, descriptor
         unit = (prefix / "share/systemd/user/plainroot-notificationsd.service").read_text(encoding="utf-8")
         assert f'ExecStart="{install_path}" --run' in unit, unit
-        service.write_text(descriptor.replace(f'Exec="{install_path}"',
+        data_home = scratch / "data"
+        services = data_home / "dbus-1/services"
+        services.mkdir(parents=True)
+        (services / service.name).write_text(descriptor.replace(f'Exec="{install_path}"',
             f'Exec="{prefix / "bin/plainroot-notificationsd"}"'), encoding="utf-8")
         lib_dir = next(prefix.rglob("libplainroot-notifications.so.0")).parent
-        env = dict(os.environ, XDG_DATA_HOME=str(scratch / "data"),
-                   XDG_DATA_DIRS=str(prefix / "share"), XDG_STATE_HOME=str(scratch / "state"),
-                   LD_LIBRARY_PATH=":".join(map(str, (lib_dir, *sorted(build.glob("plainroot-*"))))))
+        sdk_libraries = os.environ.get("LD_LIBRARY_PATH", "")
+        library_dirs = [str(lib_dir), *filter(None, sdk_libraries.split(":")),
+                        *map(str, sorted(build.glob("plainroot-*")))]
+        # Keep driver manifests and other system data visible to the installed daemon.
+        data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+        env = dict(os.environ, XDG_DATA_HOME=str(data_home),
+                   XDG_DATA_DIRS=f"{prefix / 'share'}:{data_dirs}",
+                   XDG_STATE_HOME=str(scratch / "state"), LD_LIBRARY_PATH=":".join(library_dirs))
         subprocess.run(["dbus-run-session", "--", sys.executable, "-B", __file__,
                         "--installed", prefix], env=env, check=True)
 

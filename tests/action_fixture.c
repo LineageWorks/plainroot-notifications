@@ -39,7 +39,7 @@ int main(int argc, char **argv) {
         NOTIFICATIONS_INTERFACE, "Notify", NULL, &reply, NOTIFICATIONS_REQUEST,
         "", 0U, "", resident ? "Resident fixture" : "Retained action fixture", "",
         2, key, "Open", 2, "resident", "b", (int)resident,
-        "action-icons", "b", (int)!resident, resident ? 1500 : 500);
+        "action-icons", "b", (int)!resident, resident ? 1500 : -1);
   if (status >= 0)
     status = sd_bus_message_read(reply, "u", &action.id) > 0 && action.id != 0 ? 0 : -1;
   sd_bus_message_unref(reply);
@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
     fflush(stdout);
     while (!action.invoked) {
       status = sd_bus_process(bus, NULL);
-      if (status < 0 || (status == 0 && sd_bus_wait(bus, 8000000) <= 0)) break;
+      if (status < 0 || (status == 0 && sd_bus_wait(bus, 20000000) <= 0)) break;
     }
     if (action.invoked) printf("%s\n", key);
   }
